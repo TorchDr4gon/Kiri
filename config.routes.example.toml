@@ -1,0 +1,19 @@
+# demo 分组拥有一个 SOCKS5 端口；各服务按精确域名、端口匹配。
+enable = ["demo"]
+verbose = true
+
+[groups.demo]
+listen_port = 18443
+learn = false
+
+[[groups.demo.services]]
+enabled = true
+match_host = "api.example.test"
+target_host = "192.0.2.10"
+target_port = 443
+fallback_hosts = ["192.0.2.20"]
+mode = "tls"
+gap_ms = 2
+desync = "none"
+
+# fallback_hosts 仅在 TCP 建连失败时按序尝试，已发送业务数据后不重放。

@@ -1,0 +1,23 @@
+# 原始 TCP 入口；SOCKS5 端口分组见 config.routes.example.toml。
+# enable 选择独立服务，[] 全部停用。
+enable = ["service1", "service2"]
+verbose = false
+
+# 成员分组仅组织服务，沿用各自端口。
+[groups]
+demo = ["service1", "service2"]
+
+[service1]
+listen_port = 8443
+target_host = "api.example.test"
+target_port = 443
+mode = "tls"
+gap_ms = 2
+desync = "none" # 可选 "oob"；实验性 TCP urgent 去同步
+
+[service2]
+listen_port = 8080
+target_host = "web.example.test"
+target_port = 80
+mode = "http"
+gap_ms = 2
