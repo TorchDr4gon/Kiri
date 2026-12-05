@@ -173,7 +173,7 @@ def _connection_error_reason(error: OSError, stage: str) -> str:
     if isinstance(error, socket.gaierror):
         return "DNS失败"
     if isinstance(error, TimeoutError) or error.errno == errno.ETIMEDOUT:
-        return "TCP建连超时" if stage == "上游建连" else "等待响应超时"
+        return "TCP建连超时" if stage == "上游建连" else "超时"
     if isinstance(error, ConnectionRefusedError) or error.errno == errno.ECONNREFUSED:
         return "连接被拒绝"
     if isinstance(error, ConnectionResetError) or error.errno == errno.ECONNRESET:
@@ -208,9 +208,9 @@ def _service_log_fields(service: ServiceConfig) -> dict[str, str]:
             f"{format_endpoint(rule.target_host, rule.target_port)} "
             f"{rule.mode}/{rule.gap_ms}ms/{rule.desync}"
             + (f" fallback={','.join(rule.fallback_hosts)}" if rule.fallback_hosts else "")
-            for rule in getattr(service, "routes", ())) or "无",
-        "fallback_hosts": ", ".join(getattr(service, "fallback_hosts", ())) or "无",
-        "learn": "on" if getattr(service, "learn", False) else "off",
+            for rule in service.routes) or "无",
+        "fallback_hosts": ", ".join(service.fallback_hosts) or "无",
+        "learn": "on" if service.learn else "off",
     }
 
 
@@ -491,13 +491,16 @@ async def _handle_connection(c_reader: asyncio.StreamReader,
         phase = value
         notify(phase=phase, last_activity=time.monotonic())
 
-    def report_error(message, *, stage=None, reason="连接失败"):
+    def report_error(message, *, stage=None, reason="连接失败", direction=""):
         if log:
             target = ("配置目标" if phase in ("入站协议检查", "SOCKS5协商")
                       else "目标")
-            log("ERROR", f"[conn {conn_no}] {message} 阶段={stage or phase} "
-                f"{target}={format_endpoint(host, port) if host else '请求目标'}",
-                summary=f"{requested_target} · {stage or phase}：{reason}")
+            stage = stage or phase
+            context = direction if stage == "转发" and direction else stage
+            log("ERROR", f"[conn {conn_no}] {message} 阶段={stage} "
+                f"{target}={format_endpoint(host, port) if host else '请求目标'}"
+                + (f" 方向={direction}" if direction else ""),
+                summary=f"{requested_target} · {context}：{reason}")
 
     def count_up(size):
         nonlocal bytes_up
@@ -716,7 +719,8 @@ async def _handle_connection(c_reader: asyncio.StreamReader,
                              "TLS SNI 未命中规则，直通，不分块" if sni_routes and not sni_filter else
                              "TLS SNI 未命中 match_host，直通，不分块")
                     log("INFO", f"[conn {conn_no}] SOCKS5 "
-                        f"{format_endpoint(host, port)}；{route}")
+                        f"{format_endpoint(host, port)}；{route}；SNI={sni or '未识别'}",
+                        detail=True)
                 if should_split and first and send_mode not in ("auto", "tls"):
                     plan_info = _first_segment_plan(first, _detect_kind(first[0], send_mode))
             internal_cuts = split_points(first, plan_info) if should_split else []
@@ -805,7 +809,13 @@ async def _handle_connection(c_reader: asyncio.StreamReader,
         prefix = "SOCKS5 转发失败" if socks else "转发失败"
         report_error(f"{prefix}: {exc!r}",
                      stage="转发/OOB" if exc is oob_error else phase,
-                     reason=_connection_error_reason(exc, phase))
+                     reason=_connection_error_reason(exc, phase),
+                     direction={
+                         "client-read": "读取客户端",
+                         "client-write": "回传客户端",
+                         "upstream-read": "读取上游",
+                         "upstream-write": "发送上游",
+                     }.get(failure_direction, ""))
     finally:
         cancel_watchdog()
         try:
@@ -1043,10 +1053,10 @@ class RelayManager:
                 service.mode, service.gap_ms, number,
                 on_up=count_up, on_down=count_down, log=report,
                 protocol=service.protocol, match_host=service.match_host,
-                desync=service.desync, routes=getattr(service, "routes", ()),
-                fallback_hosts=getattr(service, "fallback_hosts", ()),
+                desync=service.desync, routes=service.routes,
+                fallback_hosts=service.fallback_hosts,
                 learned_routes=learned_routes,
-                learning=learn if getattr(service, "learn", False) else None,
+                learning=learn if service.learn else None,
                 learning_service=service.name,
                 observe=lambda **changes: self._observe_connection(number, **changes))
 
@@ -1089,8 +1099,8 @@ class RelayManager:
 
             previous = self.config
             desired = {s.name: s for s in config.services}
-            groups = ({group.name for group in getattr(previous, "groups", ())}
-                      & {group.name for group in getattr(config, "groups", ())})
+            groups = ({group.name for group in previous.groups}
+                      & {group.name for group in config.groups})
 
             def reuse_runtime(old, new):
                 return (new is not None
@@ -1152,11 +1162,11 @@ class RelayManager:
                     keys += ("mode", "gap", "desync")
                     if new.protocol == "socks5" and (new.match_host or not new.routes):
                         keys += ("match_host",)
-                    if getattr(new, "routes", ()):
+                    if new.routes:
                         keys += ("routes",)
-                    if getattr(new, "fallback_hosts", ()):
+                    if new.fallback_hosts:
                         keys += ("fallback_hosts",)
-                    if getattr(new, "learn", False):
+                    if new.learn:
                         keys += ("learn",)
                 changes = " ".join(f"{key}={fields[key]}"
                                    for key in keys)

@@ -11,14 +11,15 @@ import kiri_tui
 from kiri_core import ServiceSnapshot
 from kiri_widgets import KeyboardChoice, MemberChecklist
 from kiri_view import MainRow
-from .tui import cancel_form, make_app, settle, text
+from .tui import cancel_form, make_app, settle, text, visible_text
 
 
-def test_idle_refresh_reuses_models_but_keeps_selection_status_and_rates(config_dir):
+@pytest.mark.parametrize("size", [(80, 24), (120, 36), (180, 60)])
+def test_idle_refresh_reuses_models_but_keeps_selection_status_and_rates(config_dir, size):
     async def check():
         app = make_app(config_dir, groups={"uu": ["service1", "service2"]},
                        enabled=("service1",))
-        async with app.run_test() as pilot:
+        async with app.run_test(size=size) as pilot:
             app._refresh_timer.stop()
             await pilot.press("f5")
             await settle(app, pilot)
@@ -45,9 +46,10 @@ def test_idle_refresh_reuses_models_but_keeps_selection_status_and_rates(config_
                 assert app.rates.services["service1"] == (0, 0)
                 assert "↑ 0 B/s" in text(app, "#summary")
                 summary = text(app, "#summary")
-                assert len(summary.splitlines()) == 2
+                assert len(summary.splitlines()) == (2 if size[0] < 112 else 1)
                 assert "连接 1" in summary
                 assert "↑ 0 B/s  ↓ 0 B/s" in summary
+                assert "↑ 0 B/s  ↓ 0 B/s" in visible_text(app, "#summary")
                 target = MainRow("service", "service2", "uu")
                 app.refresh_view(select=target)
                 assert app.selected_row == target
@@ -65,7 +67,7 @@ def test_idle_refresh_reuses_models_but_keeps_selection_status_and_rates(config_
                 selected = app.selected_row
                 await pilot.press("shift+tab")
                 runtime = app.query_one("#runtime-switch", KeyboardChoice)
-                assert app.focused is runtime
+                assert app.focused is app.query_one("#logs", RichLog)
                 assert runtime.value == "on"
                 await pilot.press("tab")
                 assert app.focused is app.query_one("#services", DataTable)

@@ -18,7 +18,9 @@ from kiri_config import (
     ConfigStore, group_service_key,
 )
 from kiri_core import LISTEN_HOST, format_endpoint
-from kiri_widgets import KeyboardChoice, MemberChecklist, key_hint_text, selection_text
+from kiri_widgets import (
+    FieldHelp, FormField, KeyboardChoice, MemberChecklist, key_hint_text, selection_text,
+)
 
 
 def _format_fallback_hosts(hosts):
@@ -31,9 +33,22 @@ def _parse_fallback_hosts(value):
     return [host.strip() for host in value.split(",") if host.strip()]
 
 
+def _parse_integer(value: str, field: str) -> int:
+    try:
+        return int(value)
+    except ValueError:
+        raise ValueError(f"{field} 必须为整数") from None
+
+
 def _field_values(fields):
     return {field.id: field.selected if isinstance(field, MemberChecklist)
             else field.value for field in fields}
+
+
+def _refresh_field_help(form, selector):
+    focused = form.app.focused
+    if focused is not None and isinstance(focused.parent, FormField):
+        form.query_one(selector, FieldHelp).update(focused.parent.hint)
 
 
 def _cancel_form(form, fields, cancel):
@@ -99,14 +114,16 @@ class ChoiceDialog(ModalScreen[str]):
     ChoiceDialog { align: center middle; background: $background 70%; }
     ChoiceDialog > Vertical {
         width: 64; max-width: 95%; height: auto; max-height: 90%;
-        padding: 1 2; border: solid $accent; background: $surface;
+        padding: 1 2; border: round $accent; background: $surface;
     }
     ChoiceDialog .dialog-title { color: $accent; text-style: bold; margin-bottom: 1; }
-    ChoiceDialog OptionList {
+    ChoiceDialog #dialog-choices {
         height: auto; max-height: 8; margin-top: 1; padding: 0 1;
-        border: none; border-left: solid $panel; background: $background;
+        border: none; background: $background;
     }
-    ChoiceDialog OptionList:focus { border-left: solid $accent; }
+    ChoiceDialog #dialog-choices > .option-list--option-highlighted {
+        background: $panel; color: $foreground; text-style: bold;
+    }
     ChoiceDialog .dialog-keys { height: auto; margin-top: 1; color: $text-muted; }
     """
 
@@ -117,16 +134,15 @@ class ChoiceDialog(ModalScreen[str]):
         self.choices = choices
 
     def compose(self) -> ComposeResult:
+        keys = {"save": "s", "discard": "d", "cancel": "Esc"}
         with Vertical():
             yield Label(self.dialog_title, classes="dialog-title")
             yield Static(self.message, markup=False)
             yield OptionList(
-                *(Option(label, id=key) for key, label in self.choices),
+                *(Option(key_hint_text(f"{keys[key]:<8}{label}"), id=key)
+                  for key, label in self.choices),
                 id="dialog-choices", markup=False, compact=True)
-            keys = {"save": "s", "discard": "d", "cancel": "Esc/c"}
-            yield Static(key_hint_text(
-                "↑↓ 选择 · Enter 确认\n"
-                + "  ".join(f"{keys[key]} {label}" for key, label in self.choices)),
+            yield Static(key_hint_text("↑↓ 选择  Enter 确认  Esc 返回"),
                          classes="dialog-keys", markup=False)
 
     def on_mount(self):
@@ -158,27 +174,14 @@ class ServiceEditor(ModalScreen[str | None]):
     DEFAULT_CSS = """
     ServiceEditor { align: center middle; background: $background 70%; }
     ServiceEditor > Vertical {
-        width: 66; max-width: 95%; height: 95%;
-        padding: 1 2; border: solid $accent; background: $surface;
+        width: 78; max-width: 95%; height: 90%; max-height: 28;
+        padding: 1 2; border: round $accent; background: $surface;
     }
-    ServiceEditor #form-title { height: 1; color: $accent; text-style: bold; }
+    ServiceEditor #form-title { height: 1; margin-bottom: 1; color: $accent; text-style: bold; }
     ServiceEditor #form-fields { height: 1fr; }
-    ServiceEditor Label { margin-top: 0; color: $text-muted; }
-    ServiceEditor Input {
-        height: 1; min-height: 1; padding: 0 1;
-        border: none; border-left: solid $panel; background: $background;
-    }
-    ServiceEditor Input:focus {
-        border: none; border-left: solid $accent; background: $panel;
-    }
-    ServiceEditor Input.-invalid, ServiceEditor Input.-invalid:focus {
-        border: none; border-left: solid $error;
-    }
-    ServiceEditor KeyboardChoice.-invalid,
-    ServiceEditor KeyboardChoice.-invalid:focus { border-left: solid $error; }
     ServiceEditor #form-error { display: none; color: $error; height: auto; max-height: 3; }
     ServiceEditor.invalid #form-error { display: block; }
-    ServiceEditor .form-note { color: $text-muted; height: auto; margin-top: 1; }
+    ServiceEditor .form-note { color: $text-muted; height: 2; }
     """
 
     def __init__(self, store: ConfigStore, name: str | None = None):
@@ -194,60 +197,65 @@ class ServiceEditor(ModalScreen[str | None]):
         with Vertical():
             yield Static("编辑服务" if self.old_name else "新增服务", id="form-title")
             with VerticalScroll(id="form-fields", can_focus=False):
-                for key, label in (
-                    ("name", "服务名称"),
-                    ("listen_port", f"本地端口 · 固定监听 {LISTEN_HOST}"),
-                    ("target_host", "目标主机 · 域名或 IP，多规则入口可留空"),
-                    ("target_port", "目标端口 · 多规则入口可留空"),
+                for key, label, hint in (
+                    ("name", "服务名称", "用于 TOML 配置段；名称不能与分组或保留字段同名。"),
+                    ("listen_port", "本地端口", f"固定监听 {LISTEN_HOST}，端口范围 1–65535。"),
+                    ("target_host", "目标主机", "填写域名或 IP；多规则 SOCKS5 入口可留空。"),
+                    ("target_port", "目标端口", "目标服务的 TCP 端口；多规则 SOCKS5 入口可留空。"),
                 ):
-                    yield Label(label)
                     value = self.old_name or "" if key == "name" else self.values.get(key, "")
-                    yield Input(str(value), id=f"field-{key}",
-                                type="integer" if key.endswith("port") else "text",
-                                validate_on=())
-                yield Label("首段分块模式")
-                yield KeyboardChoice(
+                    yield FormField(label, Input(
+                        str(value), id=f"field-{key}",
+                        type="integer" if key.endswith("port") else "text",
+                        validate_on=()), hint)
+                yield FormField("分块模式", KeyboardChoice(
                     [(value, value) for value in MODES],
-                    self.values.get("mode", "auto"), id="field-mode")
-                yield Label("写入间隔 · 毫秒，0 表示不额外等待")
-                yield Input(str(self.values.get("gap_ms", DEFAULT_GAP_MS)),
-                            type="integer", id="field-gap_ms", validate_on=())
-                yield Label("入站协议")
-                yield KeyboardChoice(
+                    self.values.get("mode", "auto"), id="field-mode"),
+                    "auto 自动识别首段；tls / http 指定识别方式；raw 直接转发。")
+                yield FormField("写入间隔", Input(
+                    str(self.values.get("gap_ms", DEFAULT_GAP_MS)),
+                    type="integer", id="field-gap_ms", validate_on=()),
+                    "单位为毫秒；0 表示不额外等待。")
+                yield FormField("入站协议", KeyboardChoice(
                     [(value, value.upper()) for value in PROTOCOLS],
-                    self.values.get("protocol", "tcp"), id="field-protocol")
-                yield Label("SOCKS5 单规则精确域名 · 多规则或 tcp 留空")
-                yield Input(str(self.values.get("match_host") or ""),
-                            id="field-match_host", validate_on=())
-                yield Label("DPI 去同步 · OOB 为实验性 TCP urgent")
-                yield KeyboardChoice(
+                    self.values.get("protocol", "tcp"), id="field-protocol"),
+                    "SOCKS5 的目标主机、目标端口和精确域名全空时创建入口，再按 o 添加规则。")
+                yield FormField("精确域名", Input(
+                    str(self.values.get("match_host") or ""),
+                    id="field-match_host", validate_on=()),
+                    "SOCKS5 单规则匹配域名；多规则或 TCP 入口留空。")
+                yield FormField("DPI 去同步", KeyboardChoice(
                     [(value, "关闭" if value == "none" else "OOB")
                      for value in DESYNC_MODES],
-                    self.values.get("desync", "none"), id="field-desync")
-                yield Label("配置中选用该服务 · F5 独立启停")
-                yield KeyboardChoice(
+                    self.values.get("desync", "none"), id="field-desync"),
+                    "OOB 额外发送 TCP urgent 字节。")
+                yield FormField("选用服务", KeyboardChoice(
                     (("n", "停用"), ("y", "启用")),
                     "y" if self.old_name in self.store.enabled else "n",
-                    id="field-enabled")
+                    id="field-enabled"),
+                    "选择是否使用该入口；F5 控制 Kiri 整体运行。")
                 if self.unknown:
-                    yield Label("未知字段：" + ", ".join(sorted(self.unknown)))
-                    yield KeyboardChoice(
+                    yield FormField("未知字段", KeyboardChoice(
                         (("n", "保留"), ("y", "删除")),
-                        "n", id="field-drop-unknown")
-                yield Label("备用目标主机 · 逗号分隔，主目标连接失败后按序尝试")
-                yield Input(_format_fallback_hosts(self.values.get("fallback_hosts", ())),
-                            id="field-fallback_hosts", validate_on=())
+                        "n", id="field-drop-unknown"),
+                        "配置字段：" + ", ".join(sorted(self.unknown)))
+                yield FormField("备用主机", Input(
+                    _format_fallback_hosts(self.values.get("fallback_hosts", ())),
+                    id="field-fallback_hosts", validate_on=()),
+                    "用逗号分隔；主目标 TCP 建连失败后按序尝试。")
             yield Static("", id="form-error", markup=False)
+            yield FieldHelp("", id="form-hint", markup=False)
             yield Static(key_hint_text(
-                "Tab / Enter 下个字段 · Shift+Tab 上个字段 · ←→ / Space 选择\n"
-                "Ctrl+S 提交并保存 · Esc / Ctrl+C 取消 · F5 独立启停\n"
-                "运行中提交的有效草稿自动同步。\n"
-                "新建 SOCKS5 时三项目标字段全空可先建入口，再按 o 添加规则。"),
+                "Tab 下一字段  Shift+Tab 上一字段  Space 选择\n"
+                "Enter 保存并返回  Esc 取消"),
                 classes="form-note", markup=False)
 
     def on_mount(self):
         self._initial_values = _field_values(self.query("Input, KeyboardChoice"))
         self.query_one("#field-name", Input).focus()
+
+    def on_descendant_focus(self):
+        _refresh_field_help(self, "#form-hint")
 
     def action_switch_field(self, direction=1):
         move = self.focus_next if direction > 0 else self.focus_previous
@@ -266,7 +274,7 @@ class ServiceEditor(ModalScreen[str | None]):
     @on(KeyboardChoice.Submitted)
     def input_submitted(self, event):
         event.stop()
-        self.action_switch_field()
+        self.action_submit()
 
     def action_submit(self):
         controls = {field.id.removeprefix("field-"): field
@@ -277,10 +285,7 @@ class ServiceEditor(ModalScreen[str | None]):
         try:
             for key in ("listen_port", "target_port", "gap_ms"):
                 if fields[key]:
-                    try:
-                        values[key] = int(fields[key])
-                    except ValueError:
-                        raise ValueError(f"{key} 必须为整数") from None
+                    values[key] = _parse_integer(fields[key], key)
             if fields["target_host"]:
                 values["target_host"] = fields["target_host"]
             values["mode"] = fields["mode"]
@@ -332,39 +337,24 @@ class GroupEditor(Vertical):
     ]
     DEFAULT_CSS = """
     GroupEditor {
-        height: 1fr; padding: 0 1; border: solid $accent; background: $surface;
+        height: 1fr; padding: 0 1; border: round $accent; background: $surface;
     }
-    GroupEditor #group-form-title { height: 1; color: $accent; text-style: bold; }
+    GroupEditor #group-form-title {
+        height: 1; margin-bottom: 1; color: $accent; text-style: bold;
+    }
     GroupEditor #group-fields { height: 1fr; }
     GroupEditor Label { height: auto; color: $text-muted; }
-    GroupEditor Input { height: 3; border: solid $panel; background: $background; }
-    GroupEditor Input:focus { border: solid $accent; background: $panel; }
-    GroupEditor Input.-invalid, GroupEditor Input.-invalid:focus { border: solid $error; }
     GroupEditor #group-listener-fields { height: 1fr; }
-    GroupEditor #group-legacy-fields { height: 1fr; }
-    GroupEditor.listener-group #group-legacy-fields,
-    GroupEditor.legacy-group #group-listener-fields { display: none; }
-    GroupEditor.listener-group Input {
-        height: 1; min-height: 1; padding: 0 1;
-        border: none; border-left: solid $panel;
+    GroupEditor #group-member-fields { height: 1fr; }
+    GroupEditor.listener-group #group-member-fields,
+    GroupEditor.member-group #group-listener-fields { display: none; }
+    GroupEditor.member-group #group-hint { display: none; }
+    GroupEditor #group-members {
+        height: 1fr; min-height: 3; padding: 0 1;
+        border: none; background: $background;
     }
-    GroupEditor.listener-group Input:focus {
-        border: none; border-left: solid $accent;
-    }
-    GroupEditor.listener-group Input.-invalid,
-    GroupEditor.listener-group Input.-invalid:focus {
-        border: none; border-left: solid $error;
-    }
-    GroupEditor MemberChecklist {
-        height: 1fr; min-height: 3; padding: 0 1; border: none;
-        border-left: solid $panel;
-        background: $background;
-    }
-    GroupEditor MemberChecklist:focus { border: none; border-left: solid $accent; }
-    GroupEditor KeyboardChoice.-invalid,
-    GroupEditor KeyboardChoice.-invalid:focus,
     GroupEditor MemberChecklist.-invalid,
-    GroupEditor MemberChecklist.-invalid:focus { border-left: solid $error; }
+    GroupEditor MemberChecklist.-invalid:focus { color: $error; }
     GroupEditor MemberChecklist:focus > .option-list--option-highlighted,
     GroupEditor MemberChecklist > .option-list--option-highlighted {
         background: $panel; color: $text; text-style: bold;
@@ -387,32 +377,38 @@ class GroupEditor(Vertical):
     def compose(self) -> ComposeResult:
         yield Static("", id="group-form-title", markup=False)
         with Vertical(id="group-fields"):
-            yield Label("分组名称")
-            yield Input(id="group-name", validate_on=())
+            yield FormField("入口名称", Input(id="group-name", validate_on=()),
+                            "填写用途，例如 UU Remote；一个入口对应一个 SOCKS5 端口。")
             with VerticalScroll(id="group-listener-fields", can_focus=False):
-                yield Label("SOCKS5 本地端口 · 组内服务共享，空组也可监听")
-                yield Input(id="group-listen_port", type="integer", validate_on=())
-                yield Label("TLS 自学习 · 验证通过后用于后续连接")
-                yield KeyboardChoice(
-                    (("n", "关闭"), ("y", "启用")), "y", id="group-learn")
-                yield Label("配置中选用分组入口 · F5 独立启停")
-                yield KeyboardChoice(
-                    (("n", "停用"), ("y", "启用")), "n", id="group-enabled")
-            with Vertical(id="group-legacy-fields"):
+                yield FormField("代理端口", Input(
+                    id="group-listen_port", type="integer", validate_on=()),
+                    f"SOCKS5 {LISTEN_HOST}；空分组也可开启监听。")
+                yield FormField("自动学习", KeyboardChoice(
+                    (("n", "关闭"), ("y", "启用")), "y", id="group-learn"),
+                    "只学习发往这个代理端口的 TLS 请求；验证通过后自动生效。")
+                yield FormField("启用入口", KeyboardChoice(
+                    (("n", "停用"), ("y", "启用")), "n", id="group-enabled"),
+                    "选择是否使用该入口；F5 控制 Kiri 整体运行。")
+            with Vertical(id="group-member-fields"):
                 yield Label("分组成员 · ↑↓ 移动，Space 勾选")
                 yield MemberChecklist(id="group-members")
                 yield Static("", id="group-available-services",
                              classes="group-note", markup=False)
+            yield FieldHelp("", id="group-hint", markup=False)
         yield Static("", id="group-error", markup=False)
+
+    def on_descendant_focus(self):
+        _refresh_field_help(self, "#group-hint")
 
     def edit(self, name: str | None):
         self.old_name = name
         self.listener_group = name is None or self.store.is_listener_group(name)
         self.set_class(self.listener_group, "listener-group")
-        self.set_class(not self.listener_group, "legacy-group")
+        self.set_class(not self.listener_group, "member-group")
         _clear_form_error(self, "#group-error")
         self.query_one("#group-form-title", Static).update(
-            "编辑分组" if name is not None else "新增分组")
+            ("编辑代理入口" if name is not None else "新增代理入口")
+            if self.listener_group else "编辑分组")
         self.query_one("#group-name", Input).value = name or ""
         if self.listener_group:
             groups = self.store.data.get("groups", {})
@@ -472,7 +468,7 @@ class GroupEditor(Vertical):
     @on(KeyboardChoice.Submitted)
     def input_submitted(self, event):
         event.stop()
-        self.action_switch_field()
+        self.action_submit()
 
     def action_submit(self):
         controls = {field.id.removeprefix("group-"): field for field in self._fields()}
@@ -480,10 +476,7 @@ class GroupEditor(Vertical):
         try:
             if self.listener_group:
                 port = self.query_one("#group-listen_port", Input)
-                try:
-                    listen_port = int(port.value.strip())
-                except ValueError:
-                    raise ValueError("listen_port 必须为整数") from None
+                listen_port = _parse_integer(port.value.strip(), "listen_port")
                 self.store.set_listener_group(
                     self.old_name, name, listen_port,
                     learn=self.query_one("#group-learn", KeyboardChoice).value == "y",
@@ -515,7 +508,7 @@ class GroupEditor(Vertical):
 
 
 class RoutesEditor(Vertical):
-    """组内子服务和根服务具名路由的内嵌编辑器；提交后请求主应用保存。"""
+    """精确规则的内嵌编辑器；提交后请求主应用保存。"""
 
     class SaveRequested(Message):
         """请求外层保存全部草稿；表单自身不写磁盘。"""
@@ -535,23 +528,24 @@ class RoutesEditor(Vertical):
         Binding("e", "edit_route", "编辑规则", show=False),
         Binding("d", "delete_route", "删除规则", show=False),
         Binding("space", "toggle_route", "勾选规则", show=False),
-        Binding("tab", "next_field", "下个字段", priority=True, show=False),
-        Binding("shift+tab", "previous_field", "上个字段", priority=True, show=False),
+        Binding("tab", "switch_field(1)", "下个字段", priority=True, show=False),
+        Binding("shift+tab", "switch_field(-1)", "上个字段", priority=True, show=False),
         Binding("ctrl+s", "submit", "保存配置", priority=True, show=False),
         Binding("escape,ctrl+c", "cancel", "返回", priority=True, show=False),
     ]
     DEFAULT_CSS = """
     RoutesEditor {
         height: 1fr; min-height: 5; padding: 0 1;
-        border: solid $accent; background: $surface;
+        border: round $accent; background: $surface;
     }
-    RoutesEditor #routes-title { height: 1; color: $accent; text-style: bold; }
+    RoutesEditor #routes-title {
+        height: 1; margin-bottom: 1; color: $accent; text-style: bold;
+    }
     RoutesEditor #routes-list-pane { height: 1fr; }
     RoutesEditor #routes-list {
         height: 1fr; min-height: 1; padding: 0 1;
-        border: none; border-left: solid $panel; background: $background;
+        border: none; background: $background;
     }
-    RoutesEditor #routes-list:focus { border-left: solid $accent; }
     RoutesEditor #routes-list > .option-list--option-highlighted,
     RoutesEditor #routes-list:focus > .option-list--option-highlighted {
         background: $panel; color: $text; text-style: bold;
@@ -559,21 +553,9 @@ class RoutesEditor(Vertical):
     RoutesEditor #route-fields { display: none; height: 1fr; min-height: 1; }
     RoutesEditor.editing-route #routes-list-pane { display: none; }
     RoutesEditor.editing-route #route-fields { display: block; }
-    RoutesEditor.listener-group #route-name-label,
-    RoutesEditor.listener-group #route-name { display: none; }
-    RoutesEditor Label { height: 1; margin: 0; color: $text-muted; }
-    RoutesEditor Input {
-        height: 1; min-height: 1; padding: 0 1;
-        border: none; border-left: solid $panel; background: $background;
-    }
-    RoutesEditor Input:focus {
-        border: none; border-left: solid $accent; background: $panel;
-    }
-    RoutesEditor Input.-invalid, RoutesEditor Input.-invalid:focus {
-        border: none; border-left: solid $error;
-    }
-    RoutesEditor KeyboardChoice.-invalid,
-    RoutesEditor KeyboardChoice.-invalid:focus { border-left: solid $error; }
+    RoutesEditor.listener-group #route-name-field { display: none; }
+    RoutesEditor #routes-hint { display: none; }
+    RoutesEditor.editing-route #routes-hint { display: block; }
     RoutesEditor #routes-error { display: none; color: $error; height: auto; max-height: 3; }
     RoutesEditor.invalid #routes-error { display: block; }
     RoutesEditor #routes-help { height: auto; color: $text-muted; }
@@ -586,7 +568,6 @@ class RoutesEditor(Vertical):
         self.listener_group = False
         self.editing_key: str | None = None
         self.editing_route = False
-        self.direct = False
         self._error_values: dict[str, str] | None = None
         self._initial_values = {}
 
@@ -595,37 +576,40 @@ class RoutesEditor(Vertical):
         with Vertical(id="routes-list-pane"):
             yield OptionList(id="routes-list", markup=False, compact=True)
         with VerticalScroll(id="route-fields", can_focus=False):
-            for key, label in (
-                ("name", "规则名称"),
-                ("match_host", "精确匹配域名"),
-                ("target_host", "目标主机 · 域名或 IP"),
-                ("target_port", "目标端口"),
+            for key, label, hint in (
+                ("name", "规则名称", "用于标识当前入口内的精确规则。"),
+                ("match_host", "精确域名", "只匹配这个域名与目标端口，不使用通配符。"),
+                ("target_host", "目标主机", "填写该规则使用的上游 IP 或域名。"),
+                ("target_port", "目标端口", "目标服务的 TCP 端口，范围 1–65535。"),
             ):
-                yield Label(label, id=f"route-{key}-label")
-                yield Input(id=f"route-{key}",
-                            type="integer" if key == "target_port" else "text",
-                            validate_on=())
-            yield Label("首段分块模式")
-            yield KeyboardChoice(
-                [(value, value) for value in MODES], "auto", id="route-mode")
-            yield Label("写入间隔 · 毫秒")
-            yield Input(str(DEFAULT_GAP_MS), type="integer", id="route-gap_ms",
-                        validate_on=())
-            yield Label("DPI 去同步 · OOB 为实验性 TCP urgent")
-            yield KeyboardChoice(
+                yield FormField(label, Input(
+                    id=f"route-{key}",
+                    type="integer" if key == "target_port" else "text",
+                    validate_on=()), hint, id=f"route-{key}-field")
+            yield FormField("分块模式", KeyboardChoice(
+                [(value, value) for value in MODES], "auto", id="route-mode"),
+                "auto 自动识别首段；tls / http 指定识别方式；raw 直接转发。")
+            yield FormField("写入间隔", Input(
+                str(DEFAULT_GAP_MS), type="integer", id="route-gap_ms", validate_on=()),
+                "单位为毫秒；0 表示不额外等待。")
+            yield FormField("DPI 去同步", KeyboardChoice(
                 [(value, "关闭" if value == "none" else "OOB")
-                 for value in DESYNC_MODES], "none", id="route-desync")
-            yield Label("启用该规则")
-            yield KeyboardChoice(
-                (("n", "停用"), ("y", "启用")), "y", id="route-enabled")
-            yield Label("备用目标主机 · 逗号分隔，主目标连接失败后按序尝试")
-            yield Input(id="route-fallback_hosts", validate_on=())
+                 for value in DESYNC_MODES], "none", id="route-desync"),
+                "OOB 额外发送 TCP urgent 字节。")
+            yield FormField("选用规则", KeyboardChoice(
+                (("n", "停用"), ("y", "启用")), "y", id="route-enabled"),
+                "停用后保留配置，后续连接不使用这条规则。")
+            yield FormField("备用主机", Input(id="route-fallback_hosts", validate_on=()),
+                            "用逗号分隔；主目标 TCP 建连失败后按序尝试。")
         yield Static("", id="routes-error", markup=False)
+        yield FieldHelp("", id="routes-hint", markup=False)
         yield Static("", id="routes-help", markup=False)
 
-    def edit(self, owner, key=None, *, add=False, direct=False):
+    def on_descendant_focus(self):
+        _refresh_field_help(self, "#routes-hint")
+
+    def edit(self, owner, key=None, *, add=False):
         self.owner = owner
-        self.direct = direct
         self.listener_group = self.store.is_listener_group(owner)
         self.set_class(self.listener_group, "listener-group")
         self._show_list(select=key)
@@ -646,8 +630,8 @@ class RoutesEditor(Vertical):
         service = self.store.data.get(self.owner, {})
         if (isinstance(service, Mapping) and "routes" not in service
                 and "match_host" in service):
-            legacy = {key: value for key, value in service.items() if key in ROUTE_FIELDS}
-            return {"default": dict(legacy, name="default")}
+            default_route = {key: value for key, value in service.items() if key in ROUTE_FIELDS}
+            return {"default": dict(default_route, name="default")}
         routes = service.get("routes", ()) if isinstance(service, Mapping) else ()
         if not isinstance(routes, (list, tuple)):
             return {}
@@ -670,7 +654,6 @@ class RoutesEditor(Vertical):
         routes = self._routes()
         prompts = []
         for key, section in routes.items():
-            section = section if isinstance(section, Mapping) else {}
             prompt = selection_text(section.get("enabled", True) is not False)
             port = section.get("target_port", 443 if self.listener_group else "—")
             if self.listener_group:
@@ -692,10 +675,10 @@ class RoutesEditor(Vertical):
         else:
             options.highlighted = previous_index
         self.query_one("#routes-title", Static).update(
-            f"分组 {self.owner} · 子服务" if self.listener_group else
+            f"精确规则 · {self.owner}" if self.listener_group else
             f"服务 {self.owner} · 路由规则")
         self.query_one("#routes-help", Static).update(
-            key_hint_text("↑↓ 选择 · a 新增 · e/Enter 编辑 · d 删除 · Space 勾选\n"
+            key_hint_text("↑↓ 选择 · a 新增 · Enter 编辑 · d 删除 · Space 勾选\n"
                           "Esc 返回主列表 · Ctrl+S 仅保存 · F5 启停；运行中自动同步"))
         options.focus()
 
@@ -710,7 +693,6 @@ class RoutesEditor(Vertical):
 
     def _edit_route(self, key):
         section = self._routes().get(key, {}) if key is not None else {}
-        section = section if isinstance(section, Mapping) else {}
         fields = {
             "name": key or "",
             "match_host": section.get("match_host", ""),
@@ -734,13 +716,12 @@ class RoutesEditor(Vertical):
         self._initial_values = _field_values(self._form_fields())
         self.query_one("#routes-title", Static).update(
             f"{'编辑' if key is not None else '新增'}"
-            + (f"组内服务 · {self.owner}" if self.listener_group else
+            + (f"精确规则 · {self.owner}" if self.listener_group else
                f"规则 · {self.owner}"))
         self.query_one("#routes-help", Static).update(
             key_hint_text(
-                "Tab/Enter 下个字段 · Shift+Tab 上个字段 · ←→/Space 选择\n"
-                "Ctrl+S 提交并保存 · Esc/Ctrl+C 取消并返回"
-                + ("主列表" if self.direct else "规则列表")))
+                "Tab 下一字段 · Shift+Tab 上一字段 · Space 选择\n"
+                "Enter 保存并返回 · Esc 取消"))
         self.query_one(
             "#route-match_host" if self.listener_group else "#route-name", Input).focus()
 
@@ -788,7 +769,7 @@ class RoutesEditor(Vertical):
         self._show_list(select=key)
         self._changed(previous)
 
-    def _move_field(self, direction):
+    def action_switch_field(self, direction=1):
         if not self.editing_route:
             self.query_one("#routes-list", OptionList).focus()
             return
@@ -800,17 +781,11 @@ class RoutesEditor(Vertical):
                 self.query_one("#route-fields").query("Input, KeyboardChoice")
                 if not self.listener_group or field.id != "route-name"]
 
-    def action_next_field(self):
-        self._move_field(1)
-
-    def action_previous_field(self):
-        self._move_field(-1)
-
     @on(Input.Submitted)
     @on(KeyboardChoice.Submitted)
     def input_submitted(self, event):
         event.stop()
-        self.action_next_field()
+        self.action_submit()
 
     @on(Input.Changed, "#route-fields Input")
     @on(KeyboardChoice.Changed, "#route-fields KeyboardChoice")
@@ -888,10 +863,7 @@ class RoutesEditor(Vertical):
         try:
             for key in ("target_port", "gap_ms"):
                 if fields[key]:
-                    try:
-                        values[key] = int(fields[key])
-                    except ValueError:
-                        raise ValueError(f"{key} 必须为整数") from None
+                    values[key] = _parse_integer(fields[key], key)
                 elif key in existing:
                     values[key] = ""
             if self.listener_group:
@@ -911,13 +883,10 @@ class RoutesEditor(Vertical):
         self.post_message(self.SaveRequested())
 
     def _finish_edit(self, key):
-        if self.direct:
-            self.editing_route = False
-            self.editing_key = None
-            self.remove_class("editing-route")
-            self.post_message(self.Closed(self.owner, key))
-        else:
-            self._show_list(select=key)
+        self.editing_route = False
+        self.editing_key = None
+        self.remove_class("editing-route")
+        self.post_message(self.Closed(self.owner, key))
 
     def action_cancel(self):
         if self.editing_route:

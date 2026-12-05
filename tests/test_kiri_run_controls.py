@@ -126,6 +126,46 @@ def test_mount_and_save_only_edit_configuration_without_starting(config_dir, siz
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("exit_after_save", [False, True], ids=["save", "save-and-exit"])
+@pytest.mark.parametrize("failure", ["file", "history"])
+def test_save_distinguishes_write_failure_from_history_warning(
+        config_dir, exit_after_save, failure):
+    async def check():
+        app = make_app(config_dir)
+        async with app.run_test(size=(80, 24)) as pilot:
+            app._refresh_timer.stop()
+            original = app.store.path.read_bytes()
+            await pilot.press("space")
+            expected = app.store.text
+            operation = "save" if failure == "file" else "_backup_source"
+            with patch.object(app.store, operation,
+                              side_effect=PermissionError("测试保存失败")):
+                if exit_after_save:
+                    await pilot.press("q", "s")
+                else:
+                    await pilot.press("ctrl+s")
+                await settle(app, pilot)
+            errors = [event.message for event in app.manager.logs if event.level == "ERROR"]
+            assert len(errors) == 1 and "测试保存失败" in errors[0]
+            assert not app.busy and not app.manager.running and not app.manager.applied
+            if failure == "file":
+                assert app.is_running and app.store.dirty
+                assert app.store.path.read_bytes() == original
+                assert app.store.text == expected
+                assert "测试保存失败" in text(app, "#notice")
+            else:
+                assert not app.store.dirty
+                assert app.store.path.read_text(encoding="utf-8") == expected
+                assert "配置已保存，历史备份失败" in errors[0]
+                if exit_after_save:
+                    assert app.return_value == 0
+                else:
+                    assert app.is_running and not app.error
+                    assert errors[0] in text(app, "#notice")
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("enabled", [True, False])
 def test_f5_restarts_and_distinguishes_running_zero_entries_from_stopped(config_dir, enabled):
     async def check():
@@ -242,7 +282,7 @@ def test_inline_ctrl_s_commits_and_saves_without_changing_running_switch(config_
             await pilot.press("o")
             await edit_gap(app, pilot, 9)
             await settle(app, pilot)
-            assert app.editing_routes
+            assert not app.editing_routes and app.focused.id == "services"
             assert app.manager.config.services[0].routes[0].gap_ms == 9
             assert app.selected_row == CHILD
             assert app.store.path.read_text(encoding="utf-8") == app.store.text
@@ -368,13 +408,13 @@ def test_persistent_run_switch_leaves_save_status_visible_across_sizes(config_di
             app._refresh_timer.stop()
             switch = app.query_one("#runtime-switch", KeyboardChoice)
             assert switch.value == "off"
-            assert switch.render().plain == "[ ] Kiri"
+            assert switch.render().plain == "[ ] Kiri · F5"
             assert "编辑中" in text(app, "#title")
             assert "F5" not in text(app, "#title")
             await pilot.press("f5")
             await settle(app, pilot)
             assert switch.value == "on"
-            assert switch.render().plain == "[x] Kiri"
+            assert switch.render().plain == "[x] Kiri · F5"
             assert "运行中" in text(app, "#title")
             assert "F5" not in text(app, "#title")
             manager.fail_next = True
@@ -549,7 +589,7 @@ def test_offline_learning_panel_shows_state_and_adopts_only_to_draft(config_dir)
             app._refresh_timer.stop()
             await pilot.press("b")
             details = text(app, "#learning-detail")
-            assert "草稿学习 开启 · 运行学习 未运行" in details
+            assert "自学习 开启 · 未运行" in details
             assert record.detail in details
             assert "learn.example.test:443" in details
             assert "192.0.2.20" in details

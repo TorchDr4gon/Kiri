@@ -91,25 +91,25 @@ def test_list_ctrl_s_saves_file_and_preserves_editor_and_runtime(config_dir, sou
 
 
 @pytest.mark.parametrize("running", [False, True], ids=["stopped", "running"])
-@pytest.mark.parametrize("advance", ["enter", "tab"])
+@pytest.mark.parametrize("submit", ["enter", "ctrl+s"])
 def test_form_ctrl_s_updates_and_saves_without_changing_running_switch(
-        config_dir, running, advance):
+        config_dir, running, submit):
     async def check():
         store = make_store(config_dir, source=GROUP)
         app = KiriApp(store.path, OfflineManager())
         async with app.run_test(size=(80, 24)) as pilot:
             app._refresh_timer.stop()
             editor = await open_routes(app, pilot, running)
-            await pilot.press("enter", advance)
+            await pilot.press("enter", "tab")
             host = editor.query_one("#route-target_host", Input)
             assert editor.editing_route and app.focused is host
             await fill_input(pilot, host, "192.0.2.99")
             with patch.object(app.store, "save", wraps=app.store.save) as save:
-                await pilot.press("ctrl+s")
+                await pilot.press(submit)
                 await settle(app, pilot)
                 save.assert_called_once()
-            assert app.editing_routes and not editor.editing_route
-            assert app.focused is editor.query_one("#routes-list", OptionList)
+            assert not app.editing_routes and not editor.editing_route
+            assert app.focused is app.query_one("#services")
             assert not app.store.dirty
             assert store.path.read_text(encoding="utf-8") == app.store.text
             assert "# upstream" in app.store.text

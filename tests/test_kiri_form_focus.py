@@ -44,6 +44,7 @@ def assert_visible(app, field):
     region = app.screen.find_widget(field).visible_region
     assert region.width > 0 and region.height > 0
     assert region.intersection(app.screen.region) == region
+    assert field.content_region.width > 0 and field.content_region.height > 0
 
 
 @pytest.mark.parametrize("size", [(80, 24), (120, 36)])

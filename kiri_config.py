@@ -177,39 +177,46 @@ def _fallback_hosts(name: str, values: Any, target_host: Any) -> tuple[str, ...]
     return tuple(hosts)
 
 
+def _validate_route_fields(label: str, values: Mapping[str, Any],
+                           required: set[str], *, complete: bool) -> str:
+    """规则共享字段校验；调用方声明各自的必填字段。"""
+    enabled = values.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ValueError(f"[{label}].enabled 应为 true 或 false")
+    unknown = values.keys() - ROUTE_FIELDS
+    if unknown:
+        raise ValueError(f"[{label}] 未知字段: {', '.join(sorted(unknown))}")
+    if complete and enabled:
+        missing = required - values.keys()
+        if missing:
+            raise ValueError(f"[{label}] 缺少字段: {', '.join(sorted(missing))}")
+    return _validate_field_values(label, values) or ""
+
+
 def _parse_routes(name: str, values: Any, *, complete=True) -> tuple[RouteConfig, ...]:
     if not isinstance(values, (list, tuple)):
         raise ValueError(f"[{name}].routes 应为路由配置表数组")
     routes, names, matches = [], set(), set()
-    for index, values in enumerate(values):
+    for index, section in enumerate(values):
         label = f"{name}.routes[{index}]"
-        if not isinstance(values, Mapping):
+        if not isinstance(section, Mapping):
             raise ValueError(f"[{label}] 应为路由配置表")
-        route_name = values.get("name")
+        route_name = section.get("name")
         if not isinstance(route_name, str) or not route_name.strip():
             raise ValueError(f"[{label}].name 应为非空名称")
         if route_name in names:
             raise ValueError(f"[{name}].routes 名称 {route_name!r} 重复")
         names.add(route_name)
         label = f"{name}.routes.{route_name}"
-        enabled = values.get("enabled", True)
-        if not isinstance(enabled, bool):
-            raise ValueError(f"[{label}].enabled 应为 true 或 false")
-        unknown = values.keys() - ROUTE_FIELDS
-        if unknown:
-            raise ValueError(f"[{label}] 未知字段: {', '.join(sorted(unknown))}")
-        if complete and enabled:
-            missing = {"match_host", "target_host", "target_port"} - values.keys()
-            if missing:
-                raise ValueError(f"[{label}] 缺少字段: {', '.join(sorted(missing))}")
-        match_host = _validate_field_values(label, values) or ""
+        match_host = _validate_route_fields(
+            label, section, {"match_host", "target_host", "target_port"}, complete=complete)
         route = RouteConfig(**dict(
-            values, match_host=match_host, target_host=values.get("target_host", ""),
-            target_port=values.get("target_port", 443),
+            section, match_host=match_host, target_host=section.get("target_host", ""),
+            target_port=section.get("target_port", 443),
             fallback_hosts=_fallback_hosts(
-                label, values.get("fallback_hosts", ()), values.get("target_host", ""))))
+                label, section.get("fallback_hosts", ()), section.get("target_host", ""))))
         match = (route.match_host, route.target_port)
-        if enabled and route.match_host:
+        if route.enabled and route.match_host:
             if match in matches:
                 raise ValueError(f"[{name}].routes 启用规则精确匹配冲突: {match[0]}:{match[1]}")
             matches.add(match)
@@ -226,28 +233,20 @@ def _parse_group_services(name: str, values: Any, *, complete=True) -> tuple[Rou
         if not isinstance(section, Mapping):
             raise ValueError(f"[{label}] 应为子服务配置表")
         # 子服务的身份和去重由精确域名、端口决定，忽略 name 字段。
-        values = {key: value for key, value in section.items() if key != "name"}
-        enabled = values.get("enabled", True)
-        if not isinstance(enabled, bool):
-            raise ValueError(f"[{label}].enabled 应为 true 或 false")
-        unknown = values.keys() - ROUTE_FIELDS
-        if unknown:
-            raise ValueError(f"[{label}] 未知字段: {', '.join(sorted(unknown))}")
-        if complete and enabled:
-            missing = {"match_host", "target_host"} - values.keys()
-            if missing:
-                raise ValueError(f"[{label}] 缺少字段: {', '.join(sorted(missing))}")
-        match_host = _validate_field_values(label, values) or ""
-        identity = group_service_key(values, index)
+        route_values = {key: value for key, value in section.items() if key != "name"}
+        match_host = _validate_route_fields(
+            label, route_values, {"match_host", "target_host"}, complete=complete)
+        identity = group_service_key(route_values, index)
         if match_host:
             if identity in matches:
                 raise ValueError(f"[groups.{name}].services 精确匹配冲突: {identity}")
             matches.add(identity)
         services.append(RouteConfig(name=identity, **dict(
-            values, match_host=match_host, target_host=values.get("target_host", ""),
-            target_port=values.get("target_port", 443),
+            route_values, match_host=match_host, target_host=route_values.get("target_host", ""),
+            target_port=route_values.get("target_port", 443),
             fallback_hosts=_fallback_hosts(
-                label, values.get("fallback_hosts", ()), values.get("target_host", "")))))
+                label, route_values.get("fallback_hosts", ()),
+                route_values.get("target_host", "")))))
     return tuple(services)
 
 
@@ -723,14 +722,14 @@ class ConfigStore:
 
     def _set_routes(self, table, values, *, renamed=None, key="routes") -> None:
         """按路由名或匿名子服务 key 复用表，保留字段及备用目标数组注释。"""
-        values = _thaw(values)
+        entries = _thaw(values)
         current = table.get(key)
         grouped = key == "services"
         serialized = ([{field_name: value for field_name, value in row.items()
-                        if field_name != "name"} for row in values] if grouped else values)
+                        if field_name != "name"} for row in entries] if grouped else entries)
         if current is not None and current.unwrap() == serialized:
             return
-        if not values:
+        if not entries:
             table[key] = []
             return
         original = {(group_service_key(item, index) if grouped else item.get("name")): item
@@ -739,14 +738,14 @@ class ConfigStore:
         if renamed is not None and renamed[0] in original:
             original[renamed[1]] = original.pop(renamed[0])
         routes = self._toml.aot()
-        for identity, values in zip(values, serialized):
-            route = original.get(identity["name"])
+        for entry, fields in zip(entries, serialized):
+            route = original.get(entry["name"])
             if route is None or not isinstance(route, self._toml.items.Table):
                 route = self._toml.table()
             for field_name in list(route):
-                if field_name not in values:
+                if field_name not in fields:
                     del route[field_name]
-            for field_name, value in values.items():
+            for field_name, value in fields.items():
                 if field_name == "fallback_hosts":
                     self._set_array(route, field_name, value)
                 elif field_name not in route or route[field_name] != value:
@@ -869,39 +868,40 @@ class ConfigStore:
         routes = [dict(value) for value in values]
         if "routes" not in section and "match_host" in section:
             # 读取服务级 match_host 时构造虚拟 default 规则，不修改草稿。
-            legacy = {key: value for key, value in section.items()
-                      if key in ROUTE_FIELDS and key not in {"name", "enabled"}}
-            routes.append(dict(legacy, name="default"))
+            default_route = {key: value for key, value in section.items()
+                             if key in ROUTE_FIELDS and key not in {"name", "enabled"}}
+            routes.append(dict(default_route, name="default"))
         return snapshot, section, routes
 
     def _update_routes(self, service, snapshot, section, routes, *, renamed=None):
+        document = self._edit()
+        self._write_routes(document, service, snapshot, section, routes, renamed=renamed)
+        self._update(document)
+
+    def _write_routes(self, document, service, snapshot, section, routes, *, renamed=None):
         if self.is_listener_group(service):
             parse_listener_group(service, dict(section, services=routes),
                                  complete=service in snapshot.enabled)
-            document = self._edit()
             self._set_routes(document["groups"][service], routes,
                              renamed=renamed, key="services")
-            self._update(document)
             return
         migrating = "routes" not in section and "match_host" in section
         candidate = dict(section, routes=routes)
         if migrating:
             del candidate["match_host"]
         _validate_fields(service, candidate, complete=service in snapshot.enabled)
-        document = self._edit()
         table = document[service]
         if migrating:
-            legacy = self._toml.table()
-            legacy["name"] = "default"
+            default_route = self._toml.table()
+            default_route["name"] = "default"
             for key in table:
                 if key in ROUTE_FIELDS and key not in {"name", "enabled"}:
-                    legacy[key] = copy.deepcopy(table[key])
+                    default_route[key] = copy.deepcopy(table[key])
             collection = self._toml.aot()
-            collection.append(legacy)
+            collection.append(default_route)
             table["routes"] = collection
             del table["match_host"]
         self._set_routes(table, routes, renamed=renamed)
-        self._update(document)
 
     def set_route(self, service: str, old_name: str | None, name: str,
                   values: dict, enabled: bool = True) -> None:
@@ -989,36 +989,45 @@ class ConfigStore:
 
     def adopt_routes(self, service: str, routes: tuple[RouteConfig, ...]) -> int:
         """预验证后一次接纳学习规则；手工规则（含停用规则）始终优先。"""
-        snapshot, section, current = self._route_data(service)
-        if (not isinstance(routes, tuple)
-                or any(not isinstance(route, RouteConfig) for route in routes)):
-            raise ValueError("学习规则应为 RouteConfig 元组")
-        grouped = self.is_listener_group(service)
-        parse = _parse_group_services if grouped else _parse_routes
-        # 单条校验允许输入重名；根服务分配空闲名字，监听组只使用精确匹配 key。
-        learned = tuple(parse(service, (asdict(route),))[0] for route in routes)
-        existing = parse(service, current, complete=service in snapshot.enabled)
-        matches = {(route.match_host, route.target_port) for route in existing if route.match_host}
-        names = {route.name for route in existing}
+        return self.adopt_learning({service: routes})
+
+    def adopt_learning(self, routes_by_entry: Mapping[str, tuple[RouteConfig, ...]]) -> int:
+        """按入口合并已验证规则；全部校验后作为一次草稿修改提交。"""
+        document = self._edit()
         adopted = 0
-        for route in learned:
-            match = (route.match_host, route.target_port)
-            if match in matches:
-                continue
-            name = route.name
-            if not grouped and name in names:
-                prefix = f"learn-{name}"
-                name = prefix
-                suffix = 2
-                while name in names:
-                    name = f"{prefix}-{suffix}"
-                    suffix += 1
-            current.append(asdict(replace(route, name=name)))
-            matches.add(match)
-            names.add(name)
-            adopted += 1
+        for service, routes in routes_by_entry.items():
+            snapshot, section, current = self._route_data(service)
+            if (not isinstance(routes, tuple)
+                    or any(not isinstance(route, RouteConfig) for route in routes)):
+                raise ValueError("学习规则应为 RouteConfig 元组")
+            grouped = self.is_listener_group(service)
+            parse = _parse_group_services if grouped else _parse_routes
+            learned = tuple(parse(service, (asdict(route),))[0] for route in routes)
+            existing = parse(service, current, complete=service in snapshot.enabled)
+            matches = {(route.match_host, route.target_port)
+                       for route in existing if route.match_host}
+            names = {route.name for route in existing}
+            previous_count = len(current)
+            for route in learned:
+                match = (route.match_host, route.target_port)
+                if match in matches:
+                    continue
+                name = route.name
+                if not grouped and name in names:
+                    prefix = f"learn-{name}"
+                    name = prefix
+                    suffix = 2
+                    while name in names:
+                        name = f"{prefix}-{suffix}"
+                        suffix += 1
+                current.append(asdict(replace(route, name=name)))
+                matches.add(match)
+                names.add(name)
+                adopted += 1
+            if len(current) != previous_count:
+                self._write_routes(document, service, snapshot, section, current)
         if adopted:
-            self._update_routes(service, snapshot, section, current)
+            self._update(document)
         return adopted
 
     def delete_service(self, name: str) -> None:

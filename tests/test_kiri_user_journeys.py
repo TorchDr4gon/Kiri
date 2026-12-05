@@ -60,13 +60,13 @@ def assert_visible(app, selector):
 
 async def open_editor(app, pilot, kind):
     if kind == "route":
-        await pilot.press("down", "e", "enter")
+        await pilot.press("down", "enter", "tab")
         field_id = "route-target_host"
     elif kind == "service":
-        await pilot.press("end", "e")
+        await pilot.press("end", "enter")
         field_id = "field-name"
     else:
-        await pilot.press("e")
+        await pilot.press("enter")
         field_id = "group-name"
     field = (app.screen if kind == "service" else app).query_one(f"#{field_id}", Input)
     assert app.focused is field
@@ -74,30 +74,33 @@ async def open_editor(app, pilot, kind):
 
 
 @pytest.mark.parametrize("size", SIZES)
-@pytest.mark.parametrize("invoke", ["enter", "g"])
+@pytest.mark.parametrize("invoke", ["menu", "shortcut"])
 def test_first_group_can_be_created_from_menu_and_saved_once(config_dir, size, invoke):
     async def check():
         app = make_app(config_dir, "enable = []\n")
         async with app.run_test(size=size) as pilot:
             app._refresh_timer.stop()
             original = app.store.text
-            await pilot.press("?")
-            actions = app.query_one("#more-actions", OptionList)
-            assert app.focused is actions
-            assert actions.get_option_at_index(actions.highlighted).id == "add_group"
-            assert "新增分组" in visible_text(app, actions)
-            await pilot.press(invoke)
+            if invoke == "menu":
+                await pilot.press("?")
+                actions = app.query_one("#more-actions", OptionList)
+                assert app.focused is actions
+                assert actions.get_option_at_index(actions.highlighted).id == "add_group"
+                assert "新增代理入口" in visible_text(app, actions)
+                await pilot.press("enter")
+            else:
+                await pilot.press("g")
             assert app.editing_group and len(app.screen_stack) == 1
-            await pilot.press(*"uu", "enter")
+            await pilot.press(*"uu", "tab")
             assert app.focused is app.query_one("#group-listen_port", Input)
             assert not app.query_one(GroupEditor).has_class("invalid")
             assert not text(app, "#group-error")
-            await pilot.press(*"18443", "enter")
+            await pilot.press(*"18443", "tab")
             assert app.focused is app.query_one("#group-learn", KeyboardChoice)
-            await pilot.press("enter", "y")
+            await pilot.press("tab", "y")
             assert app.focused is app.query_one("#group-enabled", KeyboardChoice)
             assert app.store.text == original
-            await pilot.press("ctrl+s")
+            await pilot.press("enter")
             await settle(app, pilot)
             assert not app.editing_group and app.focused is table(app)
             assert app.selected_row == MainRow("group", "uu")
@@ -128,19 +131,19 @@ def test_direct_rule_edit_saves_once_and_returns_to_main(
                 await pilot.press("f5")
                 await settle(app, pilot)
             if operation == "add":
-                await pilot.press("a", *"relay.example.test", "enter")
+                await pilot.press("a", *"relay.example.test", "tab")
                 target = "192.0.2.12"
                 identity = "relay.example.test:443"
             else:
-                await pilot.press("down", "enter", "enter")
+                await pilot.press("down", "enter", "tab")
                 target = "192.0.2.11"
                 identity = "api.example.test:443"
             field = app.query_one("#route-target_host", Input)
             assert app.focused is field
             await fill_input(pilot, field, target)
-            await pilot.press("enter")
+            await pilot.press("tab")
             assert app.focused is app.query_one("#route-target_port", Input)
-            await pilot.press("ctrl+s")
+            await pilot.press("enter")
             await settle(app, pilot)
             assert not app.editing_routes
             assert not app.query_one(RoutesEditor).editing_route
@@ -161,23 +164,21 @@ def test_direct_rule_edit_saves_once_and_returns_to_main(
 
 
 @pytest.mark.parametrize("size", SIZES)
-def test_explicit_rules_manager_returns_to_its_list_after_saving(config_dir, size):
+def test_rules_manager_form_saves_and_returns_to_main(config_dir, size):
     async def check():
         app = make_app(config_dir)
         async with app.run_test(size=size) as pilot:
             app._refresh_timer.stop()
-            await pilot.press("o", "enter", "enter")
+            await pilot.press("o", "enter", "tab")
             field = app.query_one("#route-target_host", Input)
             assert app.focused is field
             await fill_input(pilot, field, "192.0.2.30")
-            await pilot.press("ctrl+s")
+            await pilot.press("enter")
             await settle(app, pilot)
-            assert app.editing_routes and not app.query_one(RoutesEditor).editing_route
-            assert app.focused is app.query_one("#routes-list", OptionList)
+            assert not app.editing_routes and not app.query_one(RoutesEditor).editing_route
+            assert app.focused is table(app)
             assert "192.0.2.30" in app.store.path.read_text()
             assert not app.store.dirty
-            await pilot.press("escape")
-            assert not app.editing_routes and app.focused is table(app)
 
     asyncio.run(check())
 
@@ -188,11 +189,11 @@ def test_service_editor_saves_once_and_returns_to_its_row(config_dir, size):
         app = make_app(config_dir)
         async with app.run_test(size=size) as pilot:
             app._refresh_timer.stop()
-            await pilot.press("end", "e", "enter", "enter")
+            await pilot.press("end", "enter", "tab", "tab")
             field = app.screen.query_one("#field-target_host", Input)
             assert app.focused is field
             await fill_input(pilot, field, "192.0.2.99")
-            await pilot.press("ctrl+s")
+            await pilot.press("enter")
             await settle(app, pilot)
             assert len(app.screen_stack) == 1
             assert app.focused is table(app)
@@ -295,25 +296,26 @@ def test_editor_status_distinguishes_input_from_saved_file(config_dir, size, kin
 
 
 @pytest.mark.parametrize("size", SIZES)
-@pytest.mark.parametrize("invoke", ["enter", "e"])
-def test_menu_executes_edit_on_selected_rule_and_preserves_panel(config_dir, size, invoke):
+def test_menu_creates_rule_and_returns_to_main_when_cancelled(config_dir, size):
     async def check():
         app = make_app(config_dir)
         async with app.run_test(size=size) as pilot:
             app._refresh_timer.stop()
-            await pilot.press("down", "1", "?", "down", "down")
+            await pilot.press("down", "1", "?", "down")
             actions = app.query_one("#more-actions", OptionList)
-            assert actions.get_option_at_index(actions.highlighted).id == "edit_selected"
+            assert actions.get_option_at_index(actions.highlighted).id == "add_service"
+            assert not {"edit_selected", "save_config", "delete_selected"} & {
+                option.id for option in actions.options}
             assert "api.example.test" in text(app, "#help-content")
             assert_visible(app, "#more-actions")
-            await pilot.press(invoke)
-            assert app.editing_routes and app.query_one(RoutesEditor).direct
+            await pilot.press("enter")
+            assert app.editing_routes and app.query_one(RoutesEditor).editing_route
             assert app.focused is app.query_one("#route-match_host", Input)
             assert app.query_one("#bottom", ContentSwitcher).current == "log-view"
             await pilot.press("escape")
             assert app.focused is table(app)
             await pilot.press("?", "tab")
-            assert app.focused is app.query_one("#help-details")
+            assert app.focused is table(app)
             await pilot.press("escape")
             assert app.focused is table(app)
             assert app.query_one("#bottom", ContentSwitcher).current == "log-view"
@@ -323,7 +325,7 @@ def test_menu_executes_edit_on_selected_rule_and_preserves_panel(config_dir, siz
 
 @pytest.mark.parametrize("size", SIZES)
 @pytest.mark.parametrize("context", ["tcp", "unreadable"])
-def test_unavailable_menu_shortcuts_explain_without_leaving_or_editing(
+def test_unavailable_menu_actions_are_disabled_and_skipped_by_arrows(
         config_dir, size, context):
     async def check():
         app = make_app(config_dir, "enable = [" if context == "unreadable" else SOURCE)
@@ -336,17 +338,42 @@ def test_unavailable_menu_shortcuts_explain_without_leaving_or_editing(
             await pilot.press("?")
             options = app.query_one("#more-actions", OptionList)
             assert options.get_option("edit_routes").disabled
-            keys = ("g", "a", "e", "ctrl+s") if context == "unreadable" else ("o", "ctrl+l")
-            for key in keys:
-                await pilot.press(key)
+            for _ in range(options.option_count + 1):
+                option = options.get_option_at_index(options.highlighted)
+                assert not option.disabled
+                if context == "unreadable":
+                    assert option.id not in {"add_group", "add_service", "edit_routes"}
+                await pilot.press("down")
                 assert app.focused is options
                 assert app.query_one("#bottom", ContentSwitcher).current == "help-view"
                 assert not app.editing_group and not app.editing_routes
-                assert ("配置无法读取" if context == "unreadable" else "SOCKS5") in text(
-                    app, "#help-content")
             assert app.store.snapshot is snapshot
             assert app.store.path.read_bytes() == disk
             assert not app.manager.running and not app.manager.applied
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("size", SIZES)
+def test_unreadable_configuration_can_be_reloaded_from_the_menu(config_dir, size):
+    async def check():
+        app = make_app(config_dir, "enable = [")
+        async with app.run_test(size=size) as pilot:
+            app._refresh_timer.stop()
+            await pilot.press("?")
+            options = app.query_one("#more-actions", OptionList)
+            assert not options.get_option("reload_config").disabled
+            app.store.path.write_text(SOURCE)
+            for _ in range(options.option_count):
+                if options.get_option_at_index(options.highlighted).id == "reload_config":
+                    break
+                await pilot.press("down")
+            assert options.get_option_at_index(options.highlighted).id == "reload_config"
+            await pilot.press("enter")
+            await settle(app, pilot)
+            assert app.store.loaded and not app.error
+            assert app.store.listener_groups["uu"].listen_port == 18443
+            assert app.focused is table(app) and not app.manager.running
 
     asyncio.run(check())
 
@@ -359,7 +386,7 @@ def test_save_failure_keeps_draft_and_same_form_can_retry_without_more_edits(
         async with app.run_test(size=size) as pilot:
             app._refresh_timer.stop()
             original = app.store.path.read_bytes()
-            await pilot.press("down", "e", "enter")
+            await pilot.press("down", "enter", "tab")
             field = app.query_one("#route-target_host", Input)
             await fill_input(pilot, field, "192.0.2.90")
             with patch.object(app.store, "save", side_effect=PermissionError("测试写入失败")):

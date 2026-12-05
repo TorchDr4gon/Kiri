@@ -140,9 +140,10 @@ async def fill_rule(app, pilot, *, name="first", match_host="api.example.test",
 
 
 @pytest.mark.parametrize("size", [(80, 24), (120, 36)])
-@pytest.mark.parametrize("advance", ["tab", "enter"])
+@pytest.mark.parametrize("submit", ["enter", "ctrl+s"])
 def test_empty_rule_list_keyboard_crud_toggle_and_ordered_fallbacks(
-        config_dir, size, advance):
+        config_dir, size, submit):
+    advance = "tab"
     async def check():
         store = make_store(config_dir, source=EMPTY)
         source = store.path.read_bytes()
@@ -161,8 +162,11 @@ def test_empty_rule_list_keyboard_crud_toggle_and_ordered_fallbacks(
                 await pilot.press("a")
                 assert app.editor.editing_route
                 assert app.focused is app.editor.query_one("#route-name", Input)
-                await fill_rule(app, pilot, advance=advance)
+                await fill_rule(app, pilot, submit=submit, advance=advance)
                 assert not app.editor.editing_route
+                assert app.closed == 1
+                app.editor.edit("proxy")
+                await pilot.pause()
                 assert app.focused is options
                 first = rule(store, "first")
                 assert first["match_host"] == "api.example.test"
@@ -202,9 +206,15 @@ def test_empty_rule_list_keyboard_crud_toggle_and_ordered_fallbacks(
                 assert tuple(route["name"] for route in store.data["proxy"]["routes"]) == (
                     "renamed",)
                 assert len(app.changes) == 4
+                assert app.closed == 2
+                app.editor.edit("proxy")
+                await pilot.pause()
                 await pilot.press("enter", "ctrl+s")
                 assert not app.editor.editing_route
                 assert len(app.changes) == 4
+                assert app.closed == 3
+                app.editor.edit("proxy")
+                await pilot.pause()
                 await pilot.press("d")
                 assert not store.data["proxy"].get("routes", {})
                 assert options.highlighted is None
@@ -214,7 +224,7 @@ def test_empty_rule_list_keyboard_crud_toggle_and_ordered_fallbacks(
                 assert app.screen is main_screen
                 assert len(app.screen_stack) == 1
                 await pilot.press("escape")
-                assert app.closed == 1
+                assert app.closed == 4
 
     asyncio.run(check())
 
@@ -353,15 +363,17 @@ def test_route_form_letters_and_cancel_do_not_run_list_actions_or_mutate_draft(c
                 assert not toggle.called
                 await cancel_form(app, pilot)
             assert not app.editor.editing_route
-            assert not app.closed
+            assert app.closed == 1
             assert not app.changes
             assert store.text == original
             assert not store.dirty
+            app.editor.edit("proxy")
+            await pilot.pause()
             await pilot.press("ctrl+s")
             assert app.outer_saves == 1
             app.editor.action_cancel()
             await pilot.pause()
-            assert app.closed == 1
+            assert app.closed == 2
 
     asyncio.run(check())
 
@@ -422,6 +434,8 @@ def test_disabled_incomplete_rule_can_be_drafted_and_repaired_before_enabling(co
             assert rule(store, "unfinished")["enabled"] is False
             assert len(app.changes) == 1
             previous = store.text
+            app.editor.edit("proxy")
+            await pilot.pause()
             await pilot.press("space")
             assert app.editor.has_class("invalid")
             assert store.text == previous
@@ -513,12 +527,12 @@ def test_new_socks5_entry_allows_empty_destinations_then_drafts_named_rules(conf
                     pilot, editor.query_one("#field-listen_port", Input), "18443")
                 await select(
                     pilot, editor.query_one("#field-protocol", KeyboardChoice), "socks5")
+                assert "再按 o 添加规则" in str(
+                    editor.query_one("#form-hint", Static).content)
                 await select(
                     pilot, editor.query_one("#field-enabled", KeyboardChoice), "y")
                 for key in ("target_host", "target_port", "match_host"):
                     assert editor.query_one(f"#field-{key}", Input).value == ""
-                assert "再按 o 添加规则" in str(
-                    editor.query_one(".form-note", Static).content)
                 await pilot.press("ctrl+s")
                 assert app.submitted == ["proxy"]
                 assert not isinstance(app.screen, ServiceEditor)

@@ -13,7 +13,10 @@ from textual.widgets import RichLog
 from kiri_config import Config
 from kiri_forms import ServiceEditor
 from kiri_widgets import KeyboardChoice
-from .tui import cancel_form, log_text, make_app, panel_metadata, settle, table, text
+from .tui import (
+    cancel_form, log_text, make_app, panel_metadata, settle, table, text,
+    visible_text,
+)
 
 
 def test_error_filter_combines_with_group_scope_without_editing_config(config_dir):
@@ -39,6 +42,38 @@ def test_error_filter_combines_with_group_scope_without_editing_config(config_di
             assert app.store.path.read_bytes() == source
             assert len(app.manager.applied) == 0
             assert not app.manager.running
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("size", [(80, 24), (120, 36)])
+def test_compact_logs_keep_failures_and_reveal_routing_details_on_v(config_dir, size):
+    async def check():
+        app = make_app(config_dir, names=("one",))
+        disk = app.store.path.read_bytes()
+        async with app.run_test(size=size) as pilot:
+            app._refresh_timer.stop()
+            route = "[conn 17] TLS SNI 未命中规则；SNI=other.example.test"
+            raw = "[conn 17] TimeoutError(60) 阶段=转发 方向=读取上游"
+            app.manager.log("INFO", route, "one", detail=True)
+            app.manager.log("ERROR", raw, "one",
+                            summary="other.example.test:443 · 读取上游：超时")
+            await pilot.press("1")
+            compact = await log_text(app, pilot)
+            assert "读取上游：超时" in compact
+            assert "TimeoutError" not in compact and "SNI=" not in compact
+            assert "f 全部服务" in panel_metadata(app)
+            assert "w 全部级别" in panel_metadata(app)
+            for hint in ("End 最新", "Space 暂停", "Ctrl+E 导出", "Esc 回主列表"):
+                assert hint in visible_text(app, "#key-help")
+            await pilot.press("v")
+            original = await log_text(app, pilot)
+            assert route in original.replace("\n", "")
+            assert raw in original.replace("\n", "")
+            await pilot.press("v")
+            assert await log_text(app, pilot) == compact
+            assert app.store.path.read_bytes() == disk and not app.store.dirty
+            assert not app.manager.running and not app.manager.applied
 
     asyncio.run(check())
 
@@ -86,6 +121,7 @@ def test_new_logs_preserve_history_scroll_until_end_is_pressed(config_dir, size)
             log = app.query_one("#logs", RichLog)
             assert log.scroll_y == 0
             assert log.max_scroll_y > 0
+            assert "历史 · End 最新" in panel_metadata(app)
             for number in range(3):
                 app.manager.log("INFO", f"new-{number}", "service1")
                 app._refresh_logs()
@@ -94,6 +130,7 @@ def test_new_logs_preserve_history_scroll_until_end_is_pressed(config_dir, size)
             await pilot.press("end")
             await pilot.wait_for_scheduled_animations()
             assert log.is_vertical_scroll_end
+            assert "实时" in panel_metadata(app)
             app.manager.log("INFO", "follow-again", "service1")
             app._refresh_logs()
             await pilot.pause()
@@ -102,7 +139,7 @@ def test_new_logs_preserve_history_scroll_until_end_is_pressed(config_dir, size)
             assert "Ctrl+E 导出" in text(app, "#key-help")
             await pilot.press("escape")
             assert app.focused is table(app)
-            assert "Space 勾选" in text(app, "#key-help")
+            assert "Space 启停" in text(app, "#key-help")
 
     asyncio.run(check())
 

@@ -86,13 +86,13 @@ def test_keyword_search_combines_with_filters_and_export(config_dir):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("size", [(80, 24), (120, 36)])
+@pytest.mark.parametrize("size", [(80, 24), (120, 36), (180, 60)])
 def test_connections_panel_shows_timing_route_and_counters(config_dir, monkeypatch, size):
     async def check():
         app = make_app(config_dir, names=("one",), enabled=("one",))
         record = ConnectionSnapshot(
             number=7, service="one", requested="api.example:443",
-            target="127.0.0.1:9443", route="api-rule", phase="转发",
+            target="upstream-with-a-long-name.example.test:9443", route="api-rule", phase="转发",
             result="进行中", started_at=time.monotonic() - 2,
             connect_ms=12.5, first_byte_ms=50.0, bytes_up=123,
             bytes_down=456, last_activity=time.monotonic(), finished_at=None)
@@ -109,6 +109,26 @@ def test_connections_panel_shows_timing_route_and_counters(config_dir, monkeypat
             assert "api-rule" in details and "12.5 ms" in details
             assert "50.0 ms" in details and "123 B" in details and "456 B" in details
             assert not table.max_scroll_x
+            assert sum(column.get_render_width(table) for column in table.ordered_columns) == (
+                table.scrollable_content_region.width)
+            if size[0] >= 120:
+                assert record.target in visible_text(app, table)
+            await pilot.press("enter")
+            for width, height in ((120, 36), (80, 24), size):
+                await pilot.resize_terminal(width, height)
+                await settle(app, pilot)
+                assert app.focused.id == "connection-details"
+                assert table.cursor_row == 0 and table.row_count == 1
+                assert table.get_cell_at((0, 3)).plain == record.target
+                assert sum(column.get_render_width(table) for column in table.ordered_columns) == (
+                    table.scrollable_content_region.width)
+                assert not table.max_scroll_x
+                details = app.query_one("#connection-details")
+                if width >= 160:
+                    assert table.region.right == details.region.x
+                    assert table.region.y == details.region.y
+                else:
+                    assert table.region.bottom == details.region.y
             assert len(app.screen_stack) == 1
 
     asyncio.run(check())
@@ -120,7 +140,7 @@ def test_connection_details_shrink_and_scroll_above_footer_with_notice(
         app = make_app(
             config_dir, names=tuple(f"service{index}" for index in range(8)),
             enabled=("service0",))
-        # 新布局能完整显示短详情；使用合法长域名保留真实换行和滚动回归。
+        # 使用合法长域名覆盖详情换行和滚动。
         host = ".".join(
             ("upstream-service-with-a-long-dns-label",) * 4 + ("example", "test"))
         record = ConnectionSnapshot(
@@ -144,7 +164,7 @@ def test_connection_details_shrink_and_scroll_above_footer_with_notice(
             assert panel.content_region.contains_region(details.region)
             assert details.max_scroll_y > 0
             assert app.query_one("#key-help").region.y >= details.region.bottom
-            await pilot.press("tab", "end")
+            await pilot.press("enter", "end")
             await pilot.pause()
             assert app.focused is details
             assert details.scroll_y == details.max_scroll_y
@@ -218,7 +238,7 @@ def test_stale_diagnostic_targets_refresh_without_probing_old_configuration(
             assert not app.query_one(DiagnosticsPanel).running
             assert not app.store.dirty and len(app.manager.applied) == 2
             if change == "route-target":
-                await pilot.press("enter")
+                await pilot.press("enter", "enter")
                 await settle(app, pilot)
                 diagnose.assert_awaited_once()
                 service, route = diagnose.await_args.args

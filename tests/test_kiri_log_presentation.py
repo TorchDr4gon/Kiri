@@ -14,6 +14,7 @@ import kiri_core as core
 from kiri_config import Config, GroupConfig, RouteConfig
 from kiri_learning import LearningEngine
 from kiri_logging import LogRecorder
+from .helpers import build_client_hello
 from .socks import request
 from .test_kiri_learning import Clock, evidence, eventually, service, submit
 from .test_kiri_logging import MemoryServer, MemoryWriter, PAYLOAD, TARGET, stream
@@ -253,8 +254,72 @@ def test_forward_timeout_summary_preserves_request_and_distinguishes_connect_tim
             protocol="socks5", match_host="match.test",
             log=partial(manager.log, service="relay")), 1)
         event, = manager.logs
-        assert event.summary == "match.test:443 · 转发：等待响应超时"
+        assert event.summary == "match.test:443 · 读取上游：超时"
+        assert "方向=读取上游" in event.message
         assert "synthetic response timeout" in event.message
+
+    run_loop(check())
+
+
+@pytest.mark.parametrize("host", ["match.test", "other.test", None])
+def test_ip_sni_route_details_keep_sni_and_original_payload(
+        run_loop, monkeypatch, host):
+    async def check():
+        sink = []
+        manager = core.RelayManager(log_sink=sink.append)
+        manager.capture_details = True
+        remote = MemoryWriter()
+        hello = build_client_hello(host)
+        monkeypatch.setattr(asyncio, "open_connection", AsyncMock(
+            return_value=(stream(), remote)))
+        client = stream(b"\x05\x01\x00" + request("192.0.2.99", 443) + hello)
+        await asyncio.wait_for(core._handle_connection(
+            client, MemoryWriter(), "", 443, "auto", 0, 17, protocol="socks5",
+            routes=(RouteConfig("manual", "match.test", "192.0.2.10", 443,
+                                mode="tls", gap_ms=0),),
+            log=partial(manager.log, service="relay")), 1)
+        route, = (event for event in manager.logs if "；SNI=" in event.message)
+        assert route.detail and route.level == "INFO"
+        assert f"SNI={host or '未识别'}" in route.message
+        assert ("TLS SNI 命中规则" in route.message) is (host == "match.test")
+        assert b"".join(remote.writes) == hello
+        assert (len(remote.writes) > 1) is (host == "match.test")
+        assert not sink
+
+    run_loop(check())
+
+
+@pytest.mark.parametrize(("source", "direction"), [
+    ("client-read", "读取客户端"),
+    ("client-write", "回传客户端"),
+    ("upstream-read", "读取上游"),
+    ("upstream-write", "发送上游"),
+])
+def test_forward_errors_identify_the_failing_io_direction(
+        run_loop, monkeypatch, source, direction):
+    async def check():
+        manager = core.RelayManager()
+        client = stream(PAYLOAD)
+        upstream = stream(b"reply")
+        if source == "client-read":
+            client.set_exception(ConnectionResetError("client read reset"))
+        elif source == "upstream-read":
+            upstream.set_exception(ConnectionResetError("upstream read reset"))
+        client_writer = MemoryWriter(
+            write_error=ConnectionResetError("client write reset")
+            if source == "client-write" else None)
+        upstream_writer = MemoryWriter(
+            write_error=ConnectionResetError("upstream write reset")
+            if source == "upstream-write" else None)
+        monkeypatch.setattr(asyncio, "open_connection", AsyncMock(
+            return_value=(upstream, upstream_writer)))
+        await asyncio.wait_for(core._handle_connection(
+            client, client_writer, TARGET, 443, "raw", 0, 17,
+            log=partial(manager.log, service="relay")), 1)
+        event, = (event for event in manager.logs if event.level == "ERROR")
+        assert f"方向={direction}" in event.message
+        assert event.summary.startswith(
+            f"{core.format_endpoint(TARGET, 443)} · {direction}：")
 
     run_loop(check())
 

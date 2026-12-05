@@ -16,7 +16,9 @@ from kiri_view import MainRow
 from kiri_widgets import KeyboardChoice
 
 from .helpers import make_store
-from .tui import OfflineManager, cell, choose, fill_input, panel_metadata, settle, text
+from .tui import (
+    OfflineManager, cell, choose, fill_input, panel_metadata, settle, text, visible_text,
+)
 
 
 SOURCE = '''enable = ["uu", "vv"]
@@ -131,7 +133,7 @@ def visible_details(panel):
 
 
 @pytest.mark.parametrize("size", [(80, 24), (120, 36)])
-def test_single_run_switch_is_reachable_and_keys_share_f5_controller(config_dir, size):
+def test_single_run_switch_space_and_f5_share_controller(config_dir, size):
     async def check():
         app = make_app(config_dir)
         disk = app.store.path.read_bytes()
@@ -139,8 +141,9 @@ def test_single_run_switch_is_reachable_and_keys_share_f5_controller(config_dir,
             app._refresh_timer.stop()
             assert app.focused is app.query_one("#services")
             assert not app.manager.running and control(app).value == "off"
-            assert control(app).render().plain == "[ ] Kiri"
-            await pilot.press("shift+tab")
+            assert control(app).render().plain == "[ ] Kiri · F5"
+            control(app).focus()
+            await pilot.pause()
             assert app.focused is control(app)
             assert "Space 切换" in text(app, "#key-help")
             assert "Enter" not in text(app, "#key-help")
@@ -164,7 +167,7 @@ def test_single_run_switch_is_reachable_and_keys_share_f5_controller(config_dir,
                 assert app.manager.running is running
                 assert control(app).value == ("on" if running else "off")
                 assert control(app).render().plain == (
-                    "[x] Kiri" if running else "[ ] Kiri")
+                    "[x] Kiri · F5" if running else "[ ] Kiri · F5")
                 assert app.focused is control(app)
                 assert app.selected_row == selected
                 assert app.store.enabled == ["uu", "vv"]
@@ -204,7 +207,8 @@ def test_invalid_configuration_restores_choice_without_starting(config_dir):
         app = make_app(config_dir, source=SOURCE.replace("18443", "-1"))
         async with app.run_test(size=(80, 24)) as pilot:
             app._refresh_timer.stop()
-            await pilot.press("shift+tab", "space")
+            control(app).focus()
+            await pilot.press("space")
             await settle(app, pilot)
             assert app.focused is control(app)
             assert not app.manager.running and not app.manager.attempted
@@ -224,7 +228,8 @@ def test_failed_start_and_stop_restore_actual_choice_and_keep_save_visible(confi
         app = make_app(config_dir, manager=manager)
         async with app.run_test(size=(80, 24)) as pilot:
             app._refresh_timer.stop()
-            await pilot.press("shift+tab", "space")
+            control(app).focus()
+            await pilot.press("space")
             await settle(app, pilot)
             assert not manager.running and control(app).value == "off"
             assert "synthetic apply failure" in text(app, "#notice")
@@ -244,7 +249,8 @@ def test_failed_start_and_stop_restore_actual_choice_and_keep_save_visible(confi
             masthead = app.query_one("#masthead")
             assert masthead.content_region.contains_region(app.query_one("#save-state").region)
             app._set_busy(True)
-            await pilot.press("shift+tab")
+            control(app).focus()
+            await pilot.pause()
             assert "F5 启停" in text(app, "#key-help")
             await pilot.press("space")
             await settle(app, pilot)
@@ -264,7 +270,8 @@ def test_pending_switches_keep_last_intent_and_never_apply_concurrently(
         app = make_app(config_dir, manager=manager)
         async with app.run_test() as pilot:
             app._refresh_timer.stop()
-            await pilot.press("shift+tab", "space")
+            control(app).focus()
+            await pilot.press("space")
             await asyncio.wait_for(manager.entered.wait(), 1)
             try:
                 assert control(app).value == "on" and not manager.running
@@ -321,7 +328,7 @@ def test_start_inside_unsubmitted_group_form_explains_which_port_is_used(config_
             assert app.focused is field and field.value == "19443"
             assert app.manager.config.services[0].listen_port == 18443
             assert "当前表单尚未保存" in text(app, "#notice")
-            assert "Ctrl+S 保存后才会生效" in text(app, "#notice")
+            assert "Enter 保存后生效" in text(app, "#notice")
             assert not app.store.dirty
             assert app.store.path.read_bytes() == disk
 
@@ -344,7 +351,7 @@ def test_learning_follows_group_and_children_and_rejects_old_owner_events(config
             assert app.query_one("#bottom", ContentSwitcher).current == "learning-view"
             assert panel.service_name == "vv" and panel.selected == second
             assert "vv" in panel_metadata(app)
-            assert app.query_one("#bottom").border_title == "学习"
+            assert "2 学习" in visible_text(app, "#bottom").splitlines()[0]
             await choose(app, pilot, "learned", second.rule.name, "vv")
             assert panel.service_name == "vv" and panel.selected == second
             original = app.store.text
@@ -417,13 +424,16 @@ def test_group_rows_and_summary_show_live_candidate_counts_without_child_rows(co
             app._refresh_timer.stop()
             await pilot.press("f5")
             await settle(app, pilot)
-            assert "待验证 2 · 观察 2 · 失败 2" in text(app, "#summary")
+            assert "学习候选 6" in text(app, "#summary")
+            assert "失败" not in text(app, "#summary")
             target = cell(app, MainRow("group", "uu"), "target").plain
-            assert target == "学习 开 · 待验证 2 · 观察 1 · 失败 2"
-            assert cell(app, MainRow("group", "vv"), "target").plain == "学习 开 · 观察 1"
+            assert target == "学习 开 · 候选 5"
+            assert cell(app, MainRow("group", "vv"), "target").plain == "学习 开 · 候选 1"
             assert [row for row in app._rows if row.kind == "learned"] == [
                 MainRow("learned", "valid.example.test:443", "uu")]
             rows = tuple(app._rows)
+            await pilot.press("2")
+            assert "待验证 2 · 观察 1 · 未连通 1 · 冷却 1" in panel_metadata(app)
             app.manager.records = (
                 replace(snapshots[0], status="TCP失败", detail="TCP 建连失败"),
                 *snapshots[1:],
@@ -431,9 +441,10 @@ def test_group_rows_and_summary_show_live_candidate_counts_without_child_rows(co
             app._tick()
             await pilot.pause()
             assert tuple(app._rows) == rows
-            assert "待验证 1 · 观察 2 · 失败 3" in text(app, "#summary")
+            assert "学习候选 6" in text(app, "#summary")
+            assert "待验证 1 · 观察 1 · 未连通 2 · 冷却 1" in panel_metadata(app)
             assert cell(app, MainRow("group", "uu"), "target").plain == (
-                "学习 开 · 待验证 1 · 观察 1 · 失败 3")
+                "学习 开 · 候选 5")
             assert not app.store.dirty
 
     asyncio.run(check())
@@ -492,11 +503,11 @@ def test_failure_reason_is_actually_visible_in_crowded_80x24_and_resets_on_selec
             footer = app.query_one("#key-help")
             assert footer.region.height == 1
             assert app.screen.region.contains_region(footer.region)
-            await pilot.press("tab", "end")
+            await pilot.press("enter", "end")
             await pilot.pause()
             assert app.focused is details and details.max_scroll_y > 0
             assert details.is_vertical_scroll_end
-            await pilot.press("shift+tab", "down")
+            await pilot.press("escape", "tab", "down")
             await pilot.pause()
             assert panel.selected == second
             assert details.scroll_y == 0
@@ -511,22 +522,22 @@ def test_empty_learning_state_distinguishes_offline_and_running_learning_switch(
         async with app.run_test(size=(80, 24)) as pilot:
             app._refresh_timer.stop()
             await pilot.press("b")
-            assert "运行学习 未运行" in text(app, "#learning-detail")
+            assert "自学习 开启 · 未运行" in text(app, "#learning-detail")
             assert "入口未运行" in text(app, "#learning-detail")
             assert "F5 启动" in text(app, "#learning-detail")
             await pilot.press("f5")
             await settle(app, pilot)
-            assert "草稿学习 开启 · 运行学习 开启" in text(app, "#learning-detail")
-            assert "暂未收到合格 TLS 证据" in text(app, "#learning-detail")
+            assert "自学习 开启" in text(app, "#learning-detail")
+            assert "等待代理请求" in text(app, "#learning-detail")
             await pilot.press("ctrl+l")
             await settle(app, pilot)
-            assert "草稿学习 关闭 · 运行学习 关闭" in text(app, "#learning-detail")
-            assert "暂未收到合格 TLS 证据" in text(app, "#learning-detail")
+            assert "自学习 关闭" in text(app, "#learning-detail")
+            assert "自学习已关闭" in text(app, "#learning-detail")
             assert "两轮 TLS 认证通过才生成临时规则" not in text(app, "#learning-detail")
             assert "手工规则即使 [ ] 停用" not in text(app, "#learning-detail")
             await pilot.press("f5")
             await settle(app, pilot)
-            assert "运行学习 未运行" in text(app, "#learning-detail")
+            assert "自学习 关闭 · 未运行" in text(app, "#learning-detail")
 
     asyncio.run(check())
 
@@ -555,7 +566,7 @@ def test_missing_draft_owner_keeps_actual_learning_visible_but_read_only(config_
             panel = app.query_one(LearnPanel)
             assert app.manager.running and app.manager.config is actual
             assert panel.service_name == "uu" and panel.selected == current
-            assert "草稿学习 不可用 · 运行学习 开启" in text(app, "#learning-detail")
+            assert "自学习 开启 · 配置不可用" in text(app, "#learning-detail")
             assert "仅供查看" in text(app, "#learning-detail")
             assert current.detail in text(app, "#learning-detail")
             original, disk = app.store.snapshot, app.store.path.read_bytes()

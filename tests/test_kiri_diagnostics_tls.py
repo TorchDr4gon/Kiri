@@ -11,7 +11,7 @@ import pytest
 
 import kiri_diagnostics as diagnostics
 from kiri_config import RouteConfig, ServiceConfig
-from .network import free_port, running
+from .network import accepted_streams, free_port, running, socket_listener
 from .socks import LOOPBACK, LocalConnector
 
 
@@ -88,11 +88,7 @@ async def eventually(predicate, message):
 
 
 class TLSOrigin:
-    """真实服务端 TLS；可在第四条连接升级前暂停，以取消客户端握手。
-
-    accept 时先暂停读取，确保 start_tls 安装 SSL 协议之前，ClientHello
-    留在 socket 内而不会被普通 StreamReader 消耗。没有替换 TLS 或流方法。
-    """
+    """真实服务端 TLS；可在指定连接安装 TLS 协议前暂停。"""
 
     def __init__(self, context, *, hold_connection=None):
         self.context = context
@@ -103,49 +99,51 @@ class TLSOrigin:
         self.blocked = asyncio.Event()
         self.release = asyncio.Event()
         self.application_bytes = 0
-        self.server = None
         self.port = None
         self.context.set_servername_callback(self.observe_sni)
 
     def observe_sni(self, ssl_object, name, initial_context):
         self.names.append(name)
 
-    def accepted(self, reader, writer):
-        writer.transport.pause_reading()
-        self.writers.add(writer)
+    def accepted(self, sock):
         number = len(self.tasks) + 1
-        self.tasks.append(asyncio.create_task(self.serve(reader, writer, number)))
+        task = asyncio.create_task(self.serve(sock, number))
+        self.tasks.append(task)
+        task.add_done_callback(lambda _: sock.close())
 
-    async def serve(self, reader, writer, number):
+    async def serve(self, sock, number):
+        writer = None
         try:
             if number == self.hold_connection:
                 self.blocked.set()
                 await self.release.wait()
-            await writer.start_tls(self.context, ssl_handshake_timeout=10)
+            reader, writer = await accepted_streams(
+                sock, ssl=self.context, ssl_handshake_timeout=10)
+            self.writers.add(writer)
             while data := await reader.read(65536):
                 self.application_bytes += len(data)
         except OSError:
             # TCP 探测不发送 ClientHello；认证失败及取消也会提前关闭流。
             pass
         finally:
-            try:
-                await close_writer(writer)
-            finally:
-                self.writers.discard(writer)
+            if writer is not None:
+                try:
+                    await close_writer(writer)
+                finally:
+                    self.writers.discard(writer)
 
     @property
     def idle(self):
         return not self.writers and all(task.done() for task in self.tasks)
 
     async def __aenter__(self):
-        self.server = await asyncio.start_server(self.accepted, LOOPBACK, 0)
-        self.port = self.server.sockets[0].getsockname()[1]
+        self._listener = socket_listener(self.accepted)
+        self.port = await self._listener.__aenter__()
         return self
 
     async def __aexit__(self, *args):
         self.release.set()
-        self.server.close()
-        await self.server.wait_closed()
+        await self._listener.__aexit__(*args)
         for writer in tuple(self.writers):
             writer.transport.abort()
         for task in self.tasks:
@@ -193,7 +191,10 @@ def test_real_tls_direct_sni_control_and_relay_authentication(
                 expected = "成功" if host == HOST else "证书错误"
                 assert [result.status for result in report.results] == [
                     "成功", expected, "成功", expected,
-                ]
+                ], (
+                    f"{report}\n连接：{manager.connections_snapshot()!r}\n"
+                    f"请求：{connector.calls!r}\nSNI：{origin.names!r}\n"
+                    + "\n".join(str(event) for event in manager.logs))
                 assert report.ok is (host == HOST)
                 assert report.host == host
                 assert report.route == ("certificate" if protocol == "socks5" else "")

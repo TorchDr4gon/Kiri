@@ -6,10 +6,11 @@ import asyncio
 import ipaddress
 import time
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from inspect import signature
 
-from kiri_config import RouteConfig
+from kiri_config import DEFAULT_GAP_MS, RouteConfig, ServiceConfig
 from kiri_socks import normalize_host
 
 FAILURE_THRESHOLD = 3
@@ -81,7 +82,7 @@ def _domain(value):
     return None
 
 
-def _reserved(service, host, port):
+def _reserved(service: ServiceConfig, host: str, port: int) -> bool:
     if (normalize_host(service.match_host) == host
             and service.target_port == port):
         return True
@@ -132,12 +133,12 @@ class LearningEngine:
             self._log("INFO", f"自学习 {entry.host}:{entry.port}{peer} · {message}",
                       entry.service, **metadata)
 
-    def sync(self, services):
+    def sync(self, services: Iterable[ServiceConfig]) -> None:
         """配置变化取消过期验证；不会应用配置或触碰业务连接。"""
         if self._closed:
             return
         desired = {service.name: service for service in services
-                   if service.protocol == "socks5" and getattr(service, "learn", False)}
+                   if service.protocol == "socks5" and service.learn}
         compatible = {
             name for name, service in desired.items()
             if (old := self._services.get(name)) is not None
@@ -352,7 +353,7 @@ class LearningEngine:
                 if result.accepted:
                     entry.rule = RouteConfig(
                         f"{entry.host}:{entry.port}", entry.host, entry.peer_host, entry.port,
-                        mode="tls", gap_ms=2, desync="none")
+                        mode="tls", gap_ms=DEFAULT_GAP_MS, desync="none")
                     entry.enabled = True
                     entry.expires_at = now + self._lifetime
                     entry.route_failures = 0

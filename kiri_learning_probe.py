@@ -10,6 +10,8 @@ import ssl
 from contextlib import suppress
 from dataclasses import dataclass
 
+from kiri_config import DEFAULT_GAP_MS
+
 
 @dataclass(frozen=True)
 class VerificationResult:
@@ -183,7 +185,8 @@ async def _probe(host, peer, port, context, *, fragmented, timeout, gap_ms):
 
 
 async def verify_fragmentation(host: str, port: int, peer_host: str, *,
-                               timeout=5.0, rounds=2, gap_ms=2) -> VerificationResult:
+                               timeout=5.0, rounds=2,
+                               gap_ms=DEFAULT_GAP_MS) -> VerificationResult:
     """固定 IP/端口逐轮比较直连和分块 TLS；至少两轮全部符合才接受。
 
     仅 TCP 建连成功之后的 TLS 超时或传输失败可作为直连对照。

@@ -6,10 +6,11 @@ import re
 
 from rich.text import Text
 from textual.binding import Binding
+from textual.containers import Horizontal
 from textual.events import Key
 from textual.message import Message
 from textual.theme import Theme
-from textual.widgets import OptionList, Static
+from textual.widgets import Label, OptionList, Static
 from textual.widgets.option_list import Option
 
 
@@ -45,10 +46,27 @@ def key_hint_text(text: str) -> Text:
     return result
 
 
+def detail_text(value) -> Text:
+    """保留详情原文，用标题和标签区分信息层级。"""
+    result = Text()
+    for index, line in enumerate(str(value).splitlines(keepends=True)):
+        if index == 0:
+            result.append(line, style=f"bold {THEME.accent}")
+            continue
+        label, separator, content = line.partition("  ")
+        if separator and label and len(label) <= 12:
+            result.append(label, style=_MUTED)
+            result.append(separator + content)
+        else:
+            result.append(line)
+    return result
+
+
 def state_text(value: str) -> Text:
-    color = (THEME.error if "错误" in value else
-             THEME.warning if value.startswith(("待", "新增", "部分")) else
-             THEME.success if value in ("运行", "全部启用") else _MUTED)
+    color = (THEME.error if any(word in value for word in ("错误", "失败", "异常")) else
+             THEME.warning if value.startswith(("待", "等待", "新增", "部分")) or value in (
+                 "观察中", "验证中") else
+             THEME.success if value in ("运行", "全部启用", "已启用", "双向结束") else _MUTED)
     return Text(value, style=color)
 
 
@@ -57,6 +75,40 @@ def selection_text(value: bool | None) -> Text:
         ("-", THEME.warning) if value is None else
         ("x", THEME.success) if value else (" ", _MUTED))
     return Text(f"[{marker}]", style=color)
+
+
+class FormField(Horizontal):
+    """对齐字段标签与原生输入控件，补充说明交给表单提示区。"""
+
+    DEFAULT_CSS = """
+    FormField { height: auto; min-height: 1; }
+    FormField > Label { width: 14; height: 1; color: $text-muted; }
+    FormField > Input, FormField > KeyboardChoice { width: 1fr; min-width: 0; }
+    FormField > Input {
+        height: 1; min-height: 1; padding: 0 1;
+        border: none; border-left: solid $panel; background: $background;
+    }
+    FormField > Input:focus {
+        border: none; border-left: solid $accent; background: $panel;
+    }
+    FormField > Input.-invalid, FormField > Input.-invalid:focus,
+    FormField > KeyboardChoice.-invalid,
+    FormField > KeyboardChoice.-invalid:focus {
+        border: none; border-left: solid $error;
+    }
+    """
+
+    def __init__(self, label, control, hint="", **kwargs):
+        self.hint = hint
+        super().__init__(Label(label, id=f"{control.id}-label"), control, **kwargs)
+
+
+class FieldHelp(Static):
+    DEFAULT_CSS = """
+    FieldHelp {
+        height: 3; padding: 0 1; border-top: solid $panel; color: $text-muted;
+    }
+    """
 
 
 class KeyboardChoice(Static, can_focus=True):
@@ -93,11 +145,12 @@ class KeyboardChoice(Static, can_focus=True):
     def __init__(self, options, value, **kwargs):
         super().__init__(markup=False, **kwargs)
         self.options = tuple(options)
+        self._option_values = tuple(value for value, _ in self.options)
         self.value = str(value)
 
     def render(self) -> Text:
         text = Text()
-        if self.value not in dict(self.options):
+        if self.value not in self._option_values:
             text.append(f"[?] {self.value}  ", style=THEME.warning)
         for index, (value, label) in enumerate(self.options):
             if index:
@@ -115,7 +168,7 @@ class KeyboardChoice(Static, can_focus=True):
         self.post_message(self.Changed(self))
 
     def _step(self, direction):
-        values = [value for value, _ in self.options]
+        values = self._option_values
         index = values.index(self.value) if self.value in values else (
             -1 if direction > 0 else 0)
         self._choose(values[(index + direction) % len(values)])
@@ -127,18 +180,18 @@ class KeyboardChoice(Static, can_focus=True):
         self._step(-1)
 
     def action_first(self):
-        self._choose(self.options[0][0])
+        self._choose(self._option_values[0])
 
     def action_last(self):
-        self._choose(self.options[-1][0])
+        self._choose(self._option_values[-1])
 
     def action_submit(self):
         self.post_message(self.Submitted())
 
     def on_key(self, event: Key):
         if event.character and not event.character.isspace():
-            matches = [value for value, _ in self.options
-                       if value.startswith(event.character.lower())]
+            prefix = event.character.lower()
+            matches = [value for value in self._option_values if value.startswith(prefix)]
             if len(matches) == 1:
                 self._choose(matches[0])
                 event.prevent_default()

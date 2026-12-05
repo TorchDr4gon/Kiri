@@ -118,7 +118,7 @@ def test_inline_legacy_group_form_keyboard_crud_special_names_and_save(config_di
             assert app.editing_group
             assert app.query_one("#group-name", Input).value == name
             renamed = "重命名 [组], uu"
-            await fill_group_form(app, pilot, renamed, names[:2], advance="enter")
+            await fill_group_form(app, pilot, renamed, names[:2], submit="enter")
             group = MainRow("group", renamed)
             assert name not in app.store.groups
             assert app.store.groups[renamed] == names[:2]
@@ -171,10 +171,10 @@ def test_group_collapse_expand_parent_navigation_and_stable_selection(config_dir
             assert app._rows == initial
             assert app.selected_row == group
             await pilot.press("enter")
-            assert not any(row.group == "uu" for row in app._rows)
+            assert app._rows == initial
             assert app.selected_row == group
-            assert not app.editing_group
-            await pilot.press("enter")
+            assert app.editing_group
+            await pilot.press("escape")
             assert app._rows == initial
             assert app.selected_row == group
             await pilot.press("right")
@@ -200,7 +200,7 @@ def test_group_collapse_expand_parent_navigation_and_stable_selection(config_dir
             await pilot.press("left", "right")
             assert app.selected_row == empty
             assert app._rows == initial
-            await pilot.press("right", "enter", "enter")
+            await pilot.press("right", "enter", "escape")
             assert app.selected_row == empty
             assert app._rows == initial
             assert not app.store.dirty
@@ -483,9 +483,6 @@ def test_member_checklist_navigation_bulk_keys_and_member_order(config_dir, size
             expected = (*original_members, names[-1])
             assert members.selected == expected
             await pilot.press("enter")
-            assert app.editing_group
-            assert app.focused is app.query_one("#group-name", Input)
-            await pilot.press("ctrl+s")
             await settle(app, pilot)
             assert app.screen is main_screen
             assert len(app.screen_stack) == 1
@@ -569,7 +566,7 @@ def test_inline_group_submit_does_not_apply_and_cancel_preserves_prior_draft(con
         original = app.store.path.read_text(encoding="utf-8")
         async with app.run_test() as pilot:
             await pilot.press("g")
-            await fill_listener_group_form(app, pilot, "empty", advance="enter")
+            await fill_listener_group_form(app, pilot, "empty", submit="enter")
             assert not app.editing_group
             assert app.store.groups["empty"] == ()
             assert cell(app, MainRow("group", "empty"), "state") == "未运行"
@@ -629,9 +626,6 @@ def test_empty_services_keyboard_navigation_and_enter_create_empty_group(config_
             assert not app.store.dirty
             assert not app.manager.applied
             await pilot.press("enter")
-            assert app.editing_group
-            assert app.focused is app.query_one("#group-name", Input)
-            await pilot.press("ctrl+s")
             await settle(app, pilot)
             assert app.screen is main_screen
             assert len(app.screen_stack) == 1

@@ -1,10 +1,11 @@
-"""主屏上下文、精确焦点返回和逐层 Esc 的真实键盘回归；全程离线。"""
+"""主屏作用域、双区域切换和一次 Esc 返回的键盘回归；全程离线。"""
 
 import asyncio
 import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from rich.text import Text
 from textual.containers import VerticalScroll
 from textual.widgets import ContentSwitcher, DataTable, Input, OptionList, RichLog
 
@@ -115,7 +116,7 @@ def current_panel(app):
 def assert_main_geometry(app):
     """检查最终合成画面，不能用 Widget 原始内容替代裁切后的可见文字。"""
     for selector in (
-            "#masthead", "#summary", "#services", "#panel-nav", "#bottom",
+            "#masthead", "#summary", "#services", "#bottom",
             "#key-help"):
         widget = app.query_one(selector)
         assert widget.display and widget.visible
@@ -131,10 +132,10 @@ def assert_main_geometry(app):
     assert bottom.region.bottom <= footer.region.y
     assert table(app).region.right == bottom.region.right
     assert not list(app.query("#bottom-label"))
-    visible_navigation = visible_text(app, "#panel-nav")
-    for token in ("1 日志", "2 学习", "3 连接", "4 详情", "? 更多"):
+    visible_navigation = visible_text(app, bottom).splitlines()[0]
+    for token in ("1 日志", "2 学习", "3 连接", "4 详情", "? 操作"):
         assert token in visible_navigation
-    assert str(bottom.border_title) in visible_text(app, bottom).splitlines()[0]
+    assert Text.from_markup(bottom.border_title).plain in visible_navigation
     assert panel_metadata(app)
     assert visible_text(app, footer).strip()
     assert "\n" not in text(app, "#key-help")
@@ -312,7 +313,7 @@ def test_escape_closes_open_search_before_returning_to_main_list(
                 assert app.focused is search
             await pilot.press("escape")
             await pilot.pause()
-            assert app.focused is logs
+            assert app.focused is table(app)
             assert current_panel(app) == "log-view"
             assert search.value == "" and app._log_query == ""
             assert not search.display
@@ -379,16 +380,15 @@ def test_learning_always_opens_with_a_read_only_context_reason(
     ("open_key", "tabs", "origin_id"),
     [
         ("1", ("escape",), "services"),
-        ("1", ("escape", "shift+tab"), "runtime-switch"),
         ("1", (), "logs"),
-        ("2", ("tab",), "learning-details"),
-        ("3", ("tab",), "connection-details"),
-        ("t", ("tab",), "diagnostic-results"),
+        ("2", ("enter",), "learning-details"),
+        ("3", ("enter",), "connection-details"),
+        ("t", (), "diagnostic-targets"),
     ],
-    ids=["main-table", "runtime-switch", "logs", "learning-detail",
-         "connection-detail", "diagnostic-detail"],
+    ids=["main-table", "logs", "learning-detail",
+         "connection-detail", "diagnostic-targets"],
 )
-def test_more_is_temporary_and_restores_the_exact_previous_focus(
+def test_menu_closes_to_main_and_keeps_previous_content(
         navigation_app, size, close_key, open_key, tabs, origin_id):
     async def check():
         app = navigation_app
@@ -407,7 +407,7 @@ def test_more_is_temporary_and_restores_the_exact_previous_focus(
             assert current_panel(app) == "help-view"
             assert app.focused is actions and details.scroll_y == 0
             assert actions.highlighted is not None
-            assert actions.option_count == 14
+            assert actions.option_count == 9
             assert help_view.content_region.contains_region(actions.region)
             assert help_view.content_region.contains_region(details.region)
             assert text(app, "#help-content").strip()
@@ -419,14 +419,14 @@ def test_more_is_temporary_and_restores_the_exact_previous_focus(
             assert app.focused is actions
             assert actions.is_vertical_scroll_end
             await pilot.press("tab")
-            assert app.focused is details
-            await pilot.press("end")
-            await pilot.pause()
-            assert details.is_vertical_scroll_end
+            assert app.focused is table(app)
+            await pilot.press("tab")
+            assert app.focused is actions
+            assert actions.highlighted > first
             await pilot.press(close_key)
             await pilot.pause()
             assert current_panel(app) == before
-            assert app.focused is origin
+            assert app.focused is table(app)
             assert_unchanged(app, state)
 
     asyncio.run(check())
@@ -441,7 +441,7 @@ def test_direct_navigation_from_more_discards_its_previous_return_target(
         async with app.run_test(size=size) as pilot:
             await start_offline(app, pilot)
             state = remember_state(app)
-            await pilot.press("3", "tab")
+            await pilot.press("3", "enter")
             assert app.focused is app.query_one("#connection-details")
             await pilot.press("?", key)
             await settle(app, pilot)
@@ -467,8 +467,8 @@ def test_direct_navigation_from_more_discards_its_previous_return_target(
     ("key", "tabs", "panel", "focus"),
     [
         ("1", (), "log-view", "logs"),
-        ("2", ("tab",), "learning-view", "learning-details"),
-        ("3", ("tab",), "connections-view", "connection-details"),
+        ("2", ("enter",), "learning-view", "learning-details"),
+        ("3", ("enter",), "connections-view", "connection-details"),
         ("p", (), "diff-view", "diff-view"),
     ],
     ids=["logs", "learning-detail", "connection-detail", "draft-diff"],
@@ -491,14 +491,14 @@ def test_more_rules_entry_manages_the_selected_group_inline_and_restores_its_pan
             assert any(
                 "规则" in actions.get_option_at_index(index).prompt.plain
                 for index in range(actions.option_count))
-            await pilot.press("o")
+            await pilot.press("down", "down", "enter")
             await settle(app, pilot)
             assert app.editing_routes
             assert app.screen is screen and len(app.screen_stack) == 1
             assert current_panel(app) == panel
             assert app.query_one("#routes-form").display
             assert not app.query_one("#bottom").display
-            assert not app.query_one("#panel-nav").display
+            assert not app.query("#panel-nav")
             routes = app.query_one("#routes-list", OptionList)
             assert app.focused is routes and routes.option_count == 2
             assert "uu" in visible_text(app, "#routes-title")
@@ -528,7 +528,7 @@ def test_more_rules_entry_manages_the_selected_group_inline_and_restores_its_pan
 
 @pytest.mark.parametrize("size", SIZES)
 @pytest.mark.parametrize(("key", "panel", "table_id", "details_id"), DETAILS)
-def test_detail_escape_first_returns_to_its_own_table_then_main_list(
+def test_detail_escape_returns_directly_to_main_list(
         navigation_app, size, key, panel, table_id, details_id):
     async def check():
         app = navigation_app
@@ -542,17 +542,28 @@ def test_detail_escape_first_returns_to_its_own_table_then_main_list(
             assert app.focused is local_table
             cursor = local_table.cursor_coordinate
             state = remember_state(app)
-            await pilot.press("tab", "end")
+            if panel == "diagnostics-view":
+                app.query_one(f"#{details_id}").focus()
+            else:
+                await pilot.press("enter")
+            await pilot.press("end")
             await pilot.pause()
             details = app.query_one(f"#{details_id}", VerticalScroll)
             assert app.focused is details
             assert details.max_scroll_y > 0 and details.is_vertical_scroll_end
             assert_main_geometry(app)
             await pilot.press("escape")
-            assert app.focused is local_table
+            assert app.focused is table(app)
             assert current_panel(app) == panel
             assert local_table.cursor_coordinate == cursor
             assert_unchanged(app, state)
+            if panel != "diagnostics-view":
+                await pilot.press("tab", "enter")
+                assert app.focused is details
+                await pilot.press("escape")
+                assert app.focused is table(app)
+                assert local_table.cursor_coordinate == cursor
+                assert_unchanged(app, state)
             await pilot.press("escape")
             assert app.focused is table(app)
             assert current_panel(app) == panel
@@ -562,29 +573,22 @@ def test_detail_escape_first_returns_to_its_own_table_then_main_list(
 
 
 @pytest.mark.parametrize("size", SIZES)
-def test_native_tab_order_preserves_panel_selection_and_returns_through_runtime(
+def test_tab_and_shift_tab_only_switch_between_main_and_current_panel(
         navigation_app, size):
     async def check():
         app = navigation_app
-        details_by_panel = {panel: detail for _, panel, _, detail in DETAILS}
         async with app.run_test(size=size) as pilot:
             await start_offline(app, pilot)
             await pilot.press("down")
             state = remember_state(app)
             for key, panel, focus in PANELS:
-                await pilot.press(key, "escape", "shift+tab")
-                assert app.focused is app.query_one("#runtime-switch", KeyboardChoice)
-                order = ["services", focus]
-                if panel in details_by_panel:
-                    order.append(details_by_panel[panel])
-                order.append("runtime-switch")
-                for widget_id in order:
-                    await pilot.press("tab")
-                    assert app.focused is app.query_one(f"#{widget_id}")
+                await pilot.press(key)
+                for direction in ("tab", "shift+tab"):
+                    await pilot.press(direction)
+                    assert app.focused is table(app)
+                    await pilot.press(direction)
+                    assert app.focused is app.query_one(f"#{focus}")
                     assert current_panel(app) == panel
-                for widget_id in reversed(order[:-1]):
-                    await pilot.press("shift+tab")
-                    assert app.focused is app.query_one(f"#{widget_id}")
                 assert_unchanged(app, state)
                 assert_main_geometry(app)
 

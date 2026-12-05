@@ -90,11 +90,10 @@ class WorkflowApp(App):
         Binding("ctrl+s", "outer_save", show=False),
     ]
 
-    def __init__(self, store, kind, *, direct=False, add=False):
+    def __init__(self, store, kind, *, add=False):
         super().__init__()
         self.store = store
         self.kind = kind
-        self.direct = direct
         self.add = add
         self.results = []
         self.messages = []
@@ -121,7 +120,7 @@ class WorkflowApp(App):
         else:
             self.editor.edit(
                 self.owner, None if self.add else self.key,
-                add=self.add, direct=self.direct)
+                add=self.add)
 
     def service_finished(self, name):
         self.editing = False
@@ -195,7 +194,7 @@ def assert_no_disk_write(store):
 
 @pytest.mark.parametrize("size", SIZES)
 @pytest.mark.parametrize("kind", KINDS)
-def test_enter_tab_and_shift_tab_use_native_visible_field_navigation(store, size, kind):
+def test_tab_and_shift_tab_use_native_visible_field_navigation(store, size, kind):
     async def check():
         app = WorkflowApp(store, kind)
         async with app.run_test(size=size) as pilot:
@@ -221,7 +220,7 @@ def test_enter_tab_and_shift_tab_use_native_visible_field_navigation(store, size
             with patch.object(app.screen, "focus_next",
                               wraps=app.screen.focus_next) as next_field:
                 for field in [*fields[1:], fields[0]]:
-                    await pilot.press("enter")
+                    await pilot.press("tab")
                     assert app.focused is field
                     assert_visible(app, field)
                 assert next_field.call_count == len(fields)
@@ -242,7 +241,8 @@ def test_enter_tab_and_shift_tab_use_native_visible_field_navigation(store, size
 
 @pytest.mark.parametrize("size", SIZES)
 @pytest.mark.parametrize("kind", KINDS)
-def test_ctrl_s_submits_valid_form_without_writing_disk(store, size, kind):
+@pytest.mark.parametrize("submit", ["enter", "ctrl+s"])
+def test_submit_valid_form_without_writing_disk(store, size, kind, submit):
     async def check():
         app = WorkflowApp(store, kind)
         async with app.run_test(size=size) as pilot:
@@ -253,19 +253,17 @@ def test_ctrl_s_submits_valid_form_without_writing_disk(store, size, kind):
                        "changed.example.test")
             await replace(pilot, app.editor.query_one(f"#{field_id}", Input), changed)
             before = store.text
-            await pilot.press("enter")
-            assert app.results == [] and app.messages == []
-            assert store.text == before
-            await pilot.press("ctrl+s")
+            await pilot.press(submit)
             assert store.text != before
             assert store.dirty
             if kind in {"service", "listener", "legacy"}:
                 assert app.results == [changed] and not app.editing
             else:
                 key = "changed.example.test:8443" if kind == "anonymous" else "first"
-                assert app.messages == [("changed", app.owner, key), ("save", True)]
-                assert not app.editor.editing_route and app.editing
-                assert app.focused is app.editor.query_one("#routes-list")
+                assert app.messages == [
+                    ("changed", app.owner, key), ("closed", app.owner, key), ("save", False)]
+                assert not app.editor.editing_route and not app.editing
+                assert app.focused is app.query_one("#main-list")
             assert_no_disk_write(store)
 
     asyncio.run(check())
@@ -276,7 +274,7 @@ def test_ctrl_s_submits_valid_form_without_writing_disk(store, size, kind):
 def test_dirty_cancel_can_continue_with_input_focus_and_errors_then_discard(
         store, size, kind):
     async def check():
-        app = WorkflowApp(store, kind, direct=kind in {"named", "anonymous"})
+        app = WorkflowApp(store, kind)
         async with app.run_test(size=size) as pilot:
             field_id, invalid, error_id = (
                 ("field-name", "enable", "form-error") if kind == "service" else
@@ -338,7 +336,7 @@ def test_dirty_cancel_can_continue_with_input_focus_and_errors_then_discard(
 def test_clean_cancel_needs_no_confirmation_even_after_reverting_edits(
         store, size, kind, revert):
     async def check():
-        app = WorkflowApp(store, kind, direct=kind in {"named", "anonymous"})
+        app = WorkflowApp(store, kind)
         async with app.run_test(size=size) as pilot:
             if revert:
                 field = visible_fields(app)[0]
@@ -374,10 +372,10 @@ def test_clean_cancel_needs_no_confirmation_even_after_reverting_edits(
 @pytest.mark.parametrize("size", SIZES)
 @pytest.mark.parametrize("kind", ["named", "anonymous"])
 @pytest.mark.parametrize("changed", [False, True], ids=["unchanged", "changed"])
-def test_direct_route_submit_closes_before_save_and_saves_other_drafts(
+def test_route_submit_closes_before_save_and_saves_other_drafts(
         store, size, kind, changed):
     async def check():
-        app = WorkflowApp(store, kind, direct=True)
+        app = WorkflowApp(store, kind)
         async with app.run_test(size=size) as pilot:
             store.set_group("legacy", "another-draft", ["proxy"])
             draft = store.text
@@ -402,25 +400,17 @@ def test_direct_route_submit_closes_before_save_and_saves_other_drafts(
 
 @pytest.mark.parametrize("size", SIZES)
 @pytest.mark.parametrize("kind", ["named", "anonymous"])
-def test_route_list_cancel_and_save_keep_default_component_contract(store, size, kind):
+def test_route_cancel_discards_input_and_returns_to_main_without_saving(store, size, kind):
     async def check():
         app = WorkflowApp(store, kind)
         async with app.run_test(size=size) as pilot:
             await replace(pilot, app.editor.query_one("#route-target_host", Input),
                           "192.0.2.99")
             await pilot.press("escape", "d")
-            assert app.editor.direct is False
             assert not app.editor.editing_route
-            assert app.messages == [] and app.editing
-            assert app.focused is app.editor.query_one("#routes-list")
+            assert app.messages == [("closed", app.owner, app.key)] and not app.editing
+            assert app.focused is app.query_one("#main-list")
             assert store.text == SOURCE
-            await pilot.press("ctrl+s")
-            assert app.messages == [("save", True)]
-            await pilot.press("enter", "ctrl+s")
-            assert app.messages == [("save", True), ("save", True)]
-            await pilot.press("escape")
-            assert app.messages == [
-                ("save", True), ("save", True), ("closed", app.owner, app.key)]
             assert_no_disk_write(store)
 
     asyncio.run(check())
@@ -428,9 +418,9 @@ def test_route_list_cancel_and_save_keep_default_component_contract(store, size,
 
 @pytest.mark.parametrize("size", SIZES)
 @pytest.mark.parametrize("kind", ["named", "anonymous"])
-def test_direct_add_submits_new_key_and_returns_to_main_list(store, size, kind):
+def test_add_submits_new_key_and_returns_to_main_list(store, size, kind):
     async def check():
-        app = WorkflowApp(store, kind, direct=True, add=True)
+        app = WorkflowApp(store, kind, add=True)
         async with app.run_test(size=size) as pilot:
             fields = {
                 "match_host": "new.example.test",
@@ -455,7 +445,7 @@ def test_direct_add_submits_new_key_and_returns_to_main_list(store, size, kind):
 @pytest.mark.parametrize("kind", ["service", "listener", "named", "anonymous"])
 def test_new_form_defaults_are_clean_after_mount_or_programmatic_setup(store, size, kind):
     async def check():
-        app = WorkflowApp(store, kind, direct=True, add=True)
+        app = WorkflowApp(store, kind, add=True)
         async with app.run_test(size=size) as pilot:
             assert not app.editor.has_class("invalid")
             with patch.object(app, "push_screen", wraps=app.push_screen) as push:
@@ -477,7 +467,7 @@ def test_new_form_defaults_are_clean_after_mount_or_programmatic_setup(store, si
 def test_reopening_embedded_editor_rebases_values_and_clears_previous_error(
         store, size, kind):
     async def check():
-        app = WorkflowApp(store, kind, direct=True)
+        app = WorkflowApp(store, kind)
         async with app.run_test(size=size) as pilot:
             field = app.editor.query_one(
                 "#group-name" if kind in {"listener", "legacy"} else "#route-target_port",
@@ -491,7 +481,7 @@ def test_reopening_embedded_editor_rebases_values_and_clears_previous_error(
                 store.set_group(None, "second", [])
                 app.editor.edit("second")
             else:
-                app.editor.edit(app.owner, add=True, direct=True)
+                app.editor.edit(app.owner, add=True)
             await pilot.pause()
             assert not app.editor.has_class("invalid")
             assert not list(app.editor.query(".-invalid"))
@@ -513,9 +503,9 @@ def test_member_selection_change_asks_before_cancel_and_resumes_without_loss(sto
         app = WorkflowApp(store, "legacy")
         async with app.run_test(size=size) as pilot:
             members = app.editor.query_one(MemberChecklist)
-            await pilot.press("enter")
+            await pilot.press("tab")
             assert app.focused is members and members.selected == ("proxy",)
-            await pilot.press("space", "enter")
+            await pilot.press("space", "shift+tab")
             assert members.selected == () and app.results == []
             assert app.focused is app.editor.query_one("#group-name")
             await pilot.press("shift+tab", "escape")

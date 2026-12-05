@@ -11,6 +11,42 @@ import kiri_core as core
 from kiri_config import Config
 
 
+@asynccontextmanager
+async def socket_listener(accepted):
+    """接收原始回环 socket，交由用例安装流或 TLS 协议。"""
+    loop = asyncio.get_running_loop()
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.setblocking(False)
+
+        async def accept():
+            while True:
+                client, _ = await loop.sock_accept(listener)
+                try:
+                    accepted(client)
+                except BaseException:
+                    client.close()
+                    raise
+
+        task = asyncio.create_task(accept())
+        try:
+            yield listener.getsockname()[1]
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
+async def accepted_streams(sock, **options):
+    """直接在已接受的 socket 上安装原生流协议；TLS 数据不经过普通读取器。"""
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader()
+    protocol = asyncio.StreamReaderProtocol(reader)
+    transport, _ = await loop.connect_accepted_socket(lambda: protocol, sock, **options)
+    return reader, asyncio.StreamWriter(transport, protocol, reader, loop)
+
+
 def recv_exact(sock: socket.socket, n: int) -> bytes:
     buf = bytearray()
     while len(buf) < n:

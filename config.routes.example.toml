@@ -1,4 +1,4 @@
-# demo 分组拥有一个 SOCKS5 端口；各服务按精确域名、端口匹配。
+# demo 代理入口使用一个 SOCKS5 端口；组内规则按精确域名、目标端口匹配。
 enable = ["demo"]
 verbose = true
 

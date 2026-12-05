@@ -23,10 +23,10 @@ def format_bytes(value: float) -> str:
         value /= 1024
 
 
-def format_learning_counts(counts: tuple[int, int, int]) -> str:
+def format_learning_counts(counts: tuple[int, int, int, int]) -> str:
     return " · ".join(
         f"{label} {count}"
-        for label, count in zip(("待验证", "观察", "失败"), counts) if count)
+        for label, count in zip(("待验证", "观察", "未连通", "冷却"), counts) if count)
 
 
 @dataclass(frozen=True)
@@ -148,9 +148,9 @@ def group_views(draft: ConfigSnapshot | None, config: Config,
         return tuple(rows)
     selected = set(draft.enabled)
     rows = []
-    actual_groups = {group.name: group for group in getattr(config, "groups", ())}
+    actual_groups = {group.name: group for group in config.groups}
     group_names = dict.fromkeys((*draft.groups, *actual_groups))
-    listener_groups = getattr(draft, "listener_groups", {})
+    listener_groups = draft.listener_groups
     raw_groups = draft.data.get("groups", {})
     if not isinstance(raw_groups, Mapping):
         raw_groups = {}
@@ -170,7 +170,9 @@ def group_views(draft: ConfigSnapshot | None, config: Config,
                                if actual is not None and actual.learn else ())
             learned = (_group_learning(name, services, runtime_learned)
                        if in_draft and name in selected
-                       and listener is not None and listener.learn else ())
+                       and listener is not None and listener.learn
+                       and actual is not None
+                       and listener.listen_port == actual.listen_port else ())
             members = tuple(route.name for route in services) + tuple(
                 record.rule.name for record in learned)
             enabled = (sum(route.enabled for route in services)
@@ -236,8 +238,8 @@ def service_views(draft: ConfigSnapshot | None, config: Config,
     baseline = draft.baseline_data if draft else {}
     enabled = set(draft.enabled) if draft else set()
     running = {service.name: service for service in config.services}
-    listener_names = set(getattr(draft, "listener_groups", {}))
-    listener_names.update(group.name for group in getattr(config, "groups", ()))
+    listener_names = set(draft.listener_groups) if draft else set()
+    listener_names.update(group.name for group in config.groups)
     baseline_groups = baseline.get("groups", {})
     if isinstance(baseline_groups, Mapping):
         listener_names.update(

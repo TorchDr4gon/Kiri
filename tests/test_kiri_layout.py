@@ -54,9 +54,9 @@ def test_layout_few_rows_leave_remaining_height_to_logs(config_dir, size, row_co
             if row_count:
                 assert not services.border_subtitle
             else:
-                assert services.border_subtitle == "暂无分组或服务"
+                assert services.border_subtitle == "暂无代理入口 · a 新增"
                 footer = visible_text(app, "#key-help")
-                for hint in ("g 新建分组", "a 新增服务", "F5 启停", "Ctrl+S 保存", "? 更多"):
+                for hint in ("a 新增代理入口", "F5 启停", "Ctrl+S 保存", "? 操作"):
                     assert hint in footer
             assert 6 <= services.region.height <= max(6, row_count + 4)
             assert services.max_scroll_y == 0
@@ -66,7 +66,7 @@ def test_layout_few_rows_leave_remaining_height_to_logs(config_dir, size, row_co
             notice = app.query_one("#notice")
             assert not notice.display
             assert notice.region.height == 0
-            assert app.query_one("#summary").region.height == 2
+            assert app.query_one("#summary").region.height == (2 if size[0] < 112 else 1)
             assert app.query_one("#summary").region.bottom == (
                 app.query_one("#workspace").region.y)
             masthead = app.query_one("#masthead")
@@ -80,17 +80,15 @@ def test_layout_few_rows_leave_remaining_height_to_logs(config_dir, size, row_co
             assert runtime.region.width > 0
             assert masthead.content_region.contains_region(runtime.region)
             assert runtime.region.right <= save_state.region.x
-            assert runtime.render().plain == "[ ] Kiri"
+            assert runtime.render().plain == "[ ] Kiri · F5"
             assert save_state.region.height > 0
             assert masthead.content_region.contains_region(save_state.region)
-            navigation = app.query_one("#panel-nav")
             bottom = app.query_one("#bottom", ContentSwitcher)
-            assert navigation.region.height == 1
-            assert not navigation.can_focus
-            assert services.region.bottom <= navigation.region.y
-            assert not list(app.query("#bottom-label"))
-            assert navigation.region.bottom <= bottom.region.y
-            assert bottom.border_title == "日志"
+            assert services.region.bottom < bottom.region.y
+            assert not list(app.query("#panel-nav, #bottom-label"))
+            navigation = visible_text(app, bottom).splitlines()[0]
+            for token in ("1 日志", "2 学习", "3 连接", "4 详情", "? 操作"):
+                assert token in navigation
             assert bottom.border_subtitle
             assert app.query_one("#key-help").region.height == 1
             assert services.region.x == bottom.region.x
@@ -149,9 +147,10 @@ def test_layout_many_rows_scroll_by_keyboard_without_hiding_logs(config_dir, siz
 
 
 @pytest.mark.parametrize("size", [(80, 24), (120, 36)])
-@pytest.mark.parametrize("advance", ["enter", "tab"])
+@pytest.mark.parametrize("submit", ["enter", "ctrl+s"])
 def test_layout_new_listener_group_fields_remain_keyboard_reachable(
-        config_dir, size, advance):
+        config_dir, size, submit):
+    advance = "tab"
     async def check():
         names = tuple(f"service{index}" for index in range(1, 6))
         app = make_app(config_dir, names=names, groups={
@@ -168,7 +167,7 @@ def test_layout_new_listener_group_fields_remain_keyboard_reachable(
             form = app.query_one("#group-form")
             fields = app.query_one("#group-fields")
             listener_fields = app.query_one("#group-listener-fields")
-            legacy_fields = app.query_one("#group-legacy-fields")
+            member_fields = app.query_one("#group-member-fields")
             error = app.query_one("#group-error")
             name = app.query_one("#group-name", Input)
             port = app.query_one("#group-listen_port", Input)
@@ -179,7 +178,7 @@ def test_layout_new_listener_group_fields_remain_keyboard_reachable(
             assert app.editing_group and form.listener_group
             assert app.selected_row == selected
             assert form.display and listener_fields.display
-            assert not legacy_fields.display
+            assert not member_fields.display
             assert app.query_one("#group-members").region.height == 0
             assert not error.display and error.region.height == 0
             assert fields.region.bottom == form.content_region.bottom
@@ -224,7 +223,7 @@ def test_layout_new_listener_group_fields_remain_keyboard_reachable(
             for field in (port, learn, enabled):
                 await pilot.press("tab")
                 assert app.focused is field
-            await pilot.press("ctrl+s")
+            await pilot.press(submit)
             await pilot.pause()
             assert app.editing_group and app.focused is name
             assert error.display and error.region.height > 0
@@ -254,7 +253,7 @@ def test_layout_new_listener_group_fields_remain_keyboard_reachable(
                 await pilot.pause()
                 assert app.focused is field
                 assert listener_fields.scrollable_content_region.contains_region(field.region)
-            await pilot.press("ctrl+s")
+            await pilot.press(submit)
             await settle(app, pilot)
             assert not app.editing_group and not form.display
             assert app.screen is main_screen and len(app.screen_stack) == 1
@@ -304,7 +303,7 @@ def test_layout_existing_legacy_group_form_reflows_and_fields_remain_keyboard_re
             assert not form.listener_group
             assert app.selected_row == selected
             assert form.display
-            assert app.query_one("#group-legacy-fields").display
+            assert app.query_one("#group-member-fields").display
             assert not app.query_one("#group-listener-fields").display
             assert not error.display
             assert error.region.height == 0
@@ -313,7 +312,7 @@ def test_layout_existing_legacy_group_form_reflows_and_fields_remain_keyboard_re
             assert_inline_group_layout(app, services, form, size)
             assert app.focused is name
             assert name.value == "first"
-            assert name.region.height == 3
+            assert name.region.height == 1
             assert fields.scrollable_content_region.contains_region(name.region)
 
             await fill_input(pilot, name, "draft?")
@@ -408,7 +407,7 @@ def test_layout_help_keyboard_round_trip_replays_logs_received_while_hidden(
             assert help_view.region.height >= 5
             assert services.region.bottom <= help_view.region.y
             assert help_view.region.bottom <= app.size.height
-            assert actions.option_count == 14
+            assert actions.option_count == 9
             assert actions.highlighted is not None
             assert help_view.content_region.contains_region(actions.region)
             assert help_view.content_region.contains_region(details.region)
@@ -418,7 +417,7 @@ def test_layout_help_keyboard_round_trip_replays_logs_received_while_hidden(
             assert "Esc" in visible_text(app, "#key-help")
             runtime = app.query_one("#runtime-switch", KeyboardChoice)
             assert runtime.can_focus
-            assert runtime.render().plain == "[ ] Kiri"
+            assert runtime.render().plain == "[ ] Kiri · F5"
             assert_keyboard_only(app)
             app.manager.log("INFO", "arrived-during-help", "service1")
             app._tick()

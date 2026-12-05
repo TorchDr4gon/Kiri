@@ -90,6 +90,13 @@ def test_service_choices_are_visible_keyboard_reachable_and_preserved(config_dir
                 assert field.content_region.height > 0
                 assert field.content_region.width > 0
                 assert fields.scrollable_content_region.contains_region(field.region)
+                label = app.screen.query_one(f"#{field.id}-label")
+                assert label.region.y == field.region.y
+                assert label.region.right <= field.region.x
+                assert fields.scrollable_content_region.contains_region(label.region)
+                if key == "protocol":
+                    assert "再按 o 添加规则" in str(
+                        app.screen.query_one("#form-hint").content)
                 await pilot.press("tab")
             assert app.focused is app.screen.query_one("#field-name", Input)
             await pilot.press("shift+tab")
@@ -115,9 +122,6 @@ def test_service_choices_are_visible_keyboard_reachable_and_preserved(config_dir
             assert app.store.text == original
             assert_choice(enabled, "y")
             await pilot.press("enter")
-            assert app.focused is app.screen.query_one("#field-fallback_hosts", Input)
-            assert app.store.text == original
-            await pilot.press("ctrl+s")
             await settle(app, pilot)
             assert not isinstance(app.screen, ServiceEditor)
             assert set(app.store.names) == {"renamed", "two"}
@@ -177,11 +181,10 @@ def test_main_table_selection_keys_only_update_draft(config_dir, size):
             assert app.selected == "one"
             runtime = app.query_one("#runtime-switch", KeyboardChoice)
             await pilot.press("shift+tab")
-            assert app.focused is runtime
+            assert app.focused is app.query_one("#logs", RichLog)
             assert runtime.can_focus and runtime.value == "off"
-            assert runtime.render().plain == "[ ] Kiri"
-            assert "Space 切换" in visible_text(app, "#key-help")
-            assert "F5 启停" in visible_text(app, "#key-help")
+            assert runtime.render().plain == "[ ] Kiri · F5"
+            assert "Space 暂停" in visible_text(app, "#key-help")
             await pilot.press("tab")
             assert app.focused is table
             await pilot.press("tab")

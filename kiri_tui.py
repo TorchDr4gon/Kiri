@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import signal
 import tempfile
 from contextlib import suppress
@@ -34,7 +33,8 @@ from kiri_view import (
     main_rows, service_views, update_stats,
 )
 from kiri_widgets import (
-    THEME, KeyboardChoice, KeyboardToggle, key_hint_text, selection_text, state_text,
+    THEME, KeyboardChoice, KeyboardToggle, detail_text, key_hint_text, selection_text,
+    state_text,
 )
 
 
@@ -70,12 +70,17 @@ class ActivityLog(RichLog):
     def action_pause(self):
         self.app.action_toggle_log_pause()
 
+    def watch_scroll_y(self, old_value, new_value):
+        super().watch_scroll_y(old_value, new_value)
+        if self.is_mounted:
+            self.call_after_refresh(self.app._refresh_panel_label)
+
 
 class KiriApp(App[int]):
     TITLE = "Kiri"
     ENABLE_COMMAND_PALETTE = False
     COLUMNS = (
-        ("选", "enabled"), ("分组 / 目标", "name"), ("状态", "state"),
+        ("选", "enabled"), ("入口 / 目标", "name"), ("状态", "state"),
         ("端口", "port"), ("上游 / 概况", "target"), ("连接", "active"),
     )
     PANELS = NAVIGATION
@@ -88,27 +93,28 @@ class KiriApp(App[int]):
     #masthead {
         height: 1; padding: 0 1; background: $panel;
     }
-    #title { width: 1fr; min-width: 0; text-style: bold; color: $accent; }
+    #title { width: auto; min-width: 0; padding-right: 2; text-style: bold; color: $accent; }
     #runtime-switch {
         width: auto; height: 1; min-height: 1; padding: 0 1;
-        border: none; border-left: solid $secondary; background: $background;
+        border: none; border-left: solid $panel; background: $panel;
     }
     #runtime-switch:focus {
-        border: none; border-left: solid $accent; background: $panel;
+        border: none; border-left: solid $accent; background: $background;
     }
-    #save-state { width: auto; padding-left: 1; text-align: right; }
+    #save-state { width: 1fr; min-width: 0; padding-left: 1; text-align: right; }
     #summary {
-        height: 2;
+        height: 1;
         padding: 0 2; color: $text-muted;
     }
+    .narrow #summary { height: 2; }
     #notice { display: none; height: auto; max-height: 3; padding: 0 1; color: $error; }
     .has-error #notice, .has-feedback #notice { display: block; }
     #workspace { height: 6; min-height: 5; padding: 0 1; }
     #services {
-        width: 1fr; height: 1fr; border: solid $secondary;
-        border-title-color: $secondary; border-title-style: bold; background: $background;
+        width: 1fr; height: 1fr; border: round $panel;
+        border-title-color: $text-muted; border-title-style: bold; background: $background;
     }
-    #services:focus { border: solid $accent; border-title-color: $accent; }
+    #services:focus { border: round $accent; border-title-color: $accent; }
     #services > .datatable--header {
         background: $background; color: $secondary; text-style: bold;
     }
@@ -120,49 +126,64 @@ class KiriApp(App[int]):
     #services:blur > .datatable--cursor {
         background: $panel; color: $foreground; text-style: none;
     }
-    #group-form { display: none; width: 42; max-width: 45%; }
+    #group-form { display: none; width: 50; max-width: 48%; }
     .editing-group #group-form { display: block; }
-    .editing-group #bottom, .editing-group #panel-nav {
+    .editing-group #bottom {
         display: none;
     }
     .narrow.editing-group #workspace { layout: vertical; }
     .narrow.editing-group #services { height: 6; width: 1fr; }
     .narrow.editing-group #group-form { width: 1fr; max-width: 100%; }
-    #routes-form { display: none; width: 66; max-width: 65%; }
+    #routes-form { display: none; width: 76; max-width: 55%; }
     .editing-routes #routes-form { display: block; }
-    .editing-routes #bottom, .editing-routes #panel-nav {
+    .editing-routes #bottom {
         display: none;
     }
     #routes-form #routes-help { display: none; }
     .narrow.editing-routes #workspace { layout: vertical; }
     .narrow.editing-routes #services { height: 5; width: 1fr; }
     .narrow.editing-routes #routes-form { width: 1fr; max-width: 100%; }
-    #panel-nav { height: 1; margin: 0 1; color: $text-muted; }
     #bottom {
-        height: 1fr; min-height: 6; margin: 0 1; border: solid $secondary;
-        border-title-color: $secondary; border-subtitle-color: $text-muted;
+        height: 1fr; min-height: 6; margin: 1 1 0 1; border: round $panel;
+        border-title-color: $foreground; border-subtitle-color: $text-muted;
         border-subtitle-align: left; background: $background;
     }
-    #bottom:focus-within { border: solid $accent; border-title-color: $accent; }
+    #bottom:focus-within { border: round $accent; }
     #log-view, #logs, #detail-view, #diff-view, #help-view { height: 1fr; }
     #logs { padding: 0 1; }
-    #log-search { display: none; height: 3; }
+    #log-search {
+        display: none; height: 1; min-height: 1; padding: 0 1;
+        border: none; border-left: solid $accent; background: $panel;
+    }
     .searching-logs #log-search { display: block; }
     #connections-view, #history-view, #diagnostics-view, #learning-view { height: 1fr; }
-    #details-small, #draft-diff { height: auto; padding: 0 1; }
+    .wide #connections-view, .wide #learning-view,
+    .wide #diagnostics-view, .wide #help-view { layout: horizontal; }
+    .wide #connection-details, .wide #learning-details,
+    .wide #diagnostic-results, .wide #help-details {
+        width: 38%; height: 1fr; max-height: 100%;
+        border-top: none; border-left: solid $panel;
+    }
+    .wide #connection-details:focus, .wide #learning-details:focus,
+    .wide #diagnostic-results:focus, .wide #help-details:focus {
+        border-left: solid $accent;
+    }
+    .wide .pane-heading { display: block; }
+    .wide #diagnostic-targets { height: 1fr; }
+    #details-small, #draft-diff { height: auto; padding: 1 2; max-width: 116; }
     #help-content { height: auto; padding: 0 1; }
     #key-help { height: 1; padding: 0 1; color: $foreground; background: $panel; }
     """
     BINDINGS = [
         Binding("a", "add_service", "新增"),
-        Binding("e", "edit_selected", "编辑"),
+        Binding("e", "edit_selected", "编辑", show=False),
         Binding("d", "delete_selected", "删除"),
         Binding("space", "toggle_selected", "勾选"),
         Binding("ctrl+a", "select_all", "全选", show=False),
         Binding("ctrl+d", "clear_selection", "清空勾选", show=False),
         Binding("plus", "enable_selected", "启用所选项", show=False),
         Binding("minus", "disable_selected", "停用所选项", show=False),
-        Binding("g", "add_group", "新增分组", show=False),
+        Binding("g", "add_group", "新增代理入口", show=False),
         Binding("left", "collapse_group", "折叠分组", show=False),
         Binding("right", "expand_group", "展开分组", show=False),
         Binding("ctrl+s", "save_config", "保存配置"),
@@ -179,13 +200,14 @@ class KiriApp(App[int]):
         Binding("ctrl+t", "cancel_diagnostics", "取消诊断", show=False),
         Binding("o", "edit_routes", "路由规则", show=False),
         Binding("ctrl+l", "toggle_learning", "切换草稿自学习", show=False),
-        Binding("s", "adopt_learned", "纳入学习服务", show=False),
+        Binding("s", "adopt_learned", "纳入学习规则", show=False),
         Binding("u", "undo_draft", "撤销草稿", show=False),
         Binding("ctrl+y", "redo_draft", "重做草稿", show=False),
         Binding("slash", "search_logs", "搜索日志", show=False),
         Binding("j", "next_row", "下移", show=False),
         Binding("k", "previous_row", "上移", show=False),
         Binding("escape", "back", "返回", show=False),
+        Binding("tab,shift+tab", "switch_area", "切换区域", priority=True, show=False),
         Binding("q", "request_quit", "退出"),
         Binding("ctrl+c", "request_quit", "退出", show=False, priority=True),
     ]
@@ -235,7 +257,7 @@ class KiriApp(App[int]):
         self.filter_selected = False
         self.errors_only = False
         self.raw_logs = False
-        self._help_return: tuple[str, str] | None = None
+        self._help_return: str | None = None
         self._paused_logs = None
         self._exporting = False
         self._feedback = Text()
@@ -259,7 +281,7 @@ class KiriApp(App[int]):
         with Horizontal(id="masthead"):
             yield Static("KIRI / 编辑中", id="title", markup=False)
             yield KeyboardToggle(
-                "Kiri",
+                "Kiri · F5",
                 "on" if self._runtime_target else "off", id="runtime-switch")
             yield Static("", id="save-state", markup=False)
         yield Static("", id="summary", markup=False)
@@ -270,7 +292,6 @@ class KiriApp(App[int]):
                 cursor_foreground_priority="css", cursor_background_priority="css")
             yield GroupEditor(self.store, id="group-form")
             yield RoutesEditor(self.store, id="routes-form")
-        yield Static("", id="panel-nav", markup=False)
         with ContentSwitcher(initial="log-view", id="bottom"):
             with Vertical(id="log-view"):
                 yield Input(placeholder="搜索日志 · Enter 查看结果 · Esc 清空并关闭",
@@ -290,7 +311,7 @@ class KiriApp(App[int]):
 
     async def on_mount(self):
         table = self.query_one("#services", DataTable)
-        table.border_title = "分组 / 服务"
+        table.border_title = "代理入口 / 精确规则"
         for (label, key), width in zip(self.COLUMNS, (3, 18, 8, 6, 20, 4)):
             table.add_column(label, key=key, width=width)
         self._refresh_timer = self.set_interval(0.5, self._tick)
@@ -310,6 +331,8 @@ class KiriApp(App[int]):
             return
         self._layout_key = key
         self.set_class(size.width < 112, "narrow")
+        self.set_class(size.width >= 160, "wide")
+        self._refresh_summary()
         self.query_one("#workspace").styles.height = (
             "1fr" if self._editing_inline else
             max(6, min(len(self._rows) + 3, max(6, (size.height - 12) // 2))))
@@ -322,7 +345,7 @@ class KiriApp(App[int]):
             return
         available = table.scrollable_content_region.width
         flexible = max(2, available - 33)
-        name_width = max(1, min(32, flexible * 42 // 100))
+        name_width = max(1, flexible * 3 // 5)
         widths = (3, name_width, 8, 6, flexible - name_width, 4)
         if widths == self._column_widths:
             return
@@ -368,13 +391,13 @@ class KiriApp(App[int]):
                 self._learning_owner(row), require_running=False)
             can_learn = not error
         hint = key_hint_text(footer_hint(
-            context, row_kind=row.kind if row else "", has_row=row is not None,
+            context, has_row=row is not None,
             member_group=(self.editing_group
                           and not self.query_one(GroupEditor).listener_group),
             paused=self._paused_logs is not None, raw_logs=self.raw_logs,
-            searching=self.has_class("searching-logs"),
             learning_rule=record.rule is not None if record is not None else None,
-            can_learn=can_learn, notice=bool(self._feedback)))
+            can_learn=can_learn,
+            proxy_entry=self._listener_group_for_row(row) is not None))
         hint.no_wrap = True
         hint.overflow = "ellipsis"
         self._update_static("key-help", hint)
@@ -485,9 +508,10 @@ class KiriApp(App[int]):
                     continue
                 index = (0 if record.status in ("等待验证", "验证中") else
                          1 if record.status == "观察中" else
-                         2 if record.status in ("TCP失败", "冷却中") else None)
+                         2 if record.status == "TCP失败" else
+                         3 if record.status == "冷却中" else None)
                 if index is not None:
-                    counts.setdefault(record.service, [0, 0, 0])[index] += 1
+                    counts.setdefault(record.service, [0, 0, 0, 0])[index] += 1
             self._learning_counts = {
                 name: tuple(values) for name, values in counts.items()}
         if config_changed:
@@ -509,14 +533,11 @@ class KiriApp(App[int]):
             if (draft and draft.listener_groups) or config.groups:
                 manual = sum(len(group.services) for group in self._group_views)
                 learned = sum(len(group.learned) for group in self._group_views)
-                counts += f" · 配置服务 {manual}"
+                counts += f" · 已存规则 {manual}"
                 if learned:
-                    counts += f" · 临时服务 {learned}"
-            learning_counts = tuple(
-                sum(values[index] for values in self._learning_counts.values())
-                for index in range(3))
-            summary = format_learning_counts(learning_counts)
-            self._learning_summary = f" · {summary}" if summary else ""
+                    counts += f" · 临时规则 {learned}"
+            candidates = sum(sum(values) for values in self._learning_counts.values())
+            self._learning_summary = f" · 学习候选 {candidates}" if candidates else ""
             self._summary_prefix = f"{self.store.path.name} · {counts}"
             self._rendered_running = running
         if config_changed or stats_changed or learning_changed:
@@ -541,13 +562,7 @@ class KiriApp(App[int]):
             self._rendered_collapsed = collapsed
         elif select is not None:
             self._select_row(table, selected, rows_changed=False)
-        up, down = self.rates.total
-        self._update_static(
-            "summary",
-            Text(f"{self._summary_prefix}\n连接 {self._active} · "
-                 f"↑ {format_bytes(up)}/s  ↓ {format_bytes(down)}/s"
-                 f"{self._learning_summary}",
-                 no_wrap=True, overflow="ellipsis"))
+        self._refresh_summary()
         phase = ("停止中" if self._runtime_working and not self._runtime_target else
                  "启动中" if self._runtime_working and not running else
                  "运行中" if running else "编辑中")
@@ -569,15 +584,32 @@ class KiriApp(App[int]):
         self._refresh_learning()
         self._update_layout()
 
+    def _refresh_summary(self):
+        up, down = self.rates.total
+        traffic = Text(
+            f"连接 {self._active} · ↑ {format_bytes(up)}/s  ↓ {format_bytes(down)}/s"
+            f"{self._learning_summary}", style=THEME.variables["text-muted"])
+        summary = Text(self._summary_prefix, no_wrap=True, overflow="ellipsis")
+        if self.size.width < 112:
+            summary.append("\n")
+        else:
+            width = max(1, self.size.width - 4)
+            summary.truncate(max(0, width - traffic.cell_len - 2), overflow="ellipsis")
+            summary.append(" " * max(2, width - summary.cell_len - traffic.cell_len))
+        summary.append_text(traffic)
+        self._update_static("summary", summary)
+
     def _refresh_save_state(self):
         draft = self.store.snapshot
         config = self.manager.config
         running = self.manager.running
         desired = draft.config if draft is not None else None
         editing = self._editing_form
+        learned = sum(record.enabled for group in self._group_views
+                      for record in group.learned)
         status_key = (
             self._config_version, self.busy, self.error, self._runtime_error,
-            running, self._runtime_working, self._runtime_target, editing)
+            running, self._runtime_working, self._runtime_target, editing, learned)
         if status_key != self._status_key:
             status, color = ("已保存", THEME.success)
             if self.busy:
@@ -585,12 +617,14 @@ class KiriApp(App[int]):
             elif not self.store.loaded or draft and draft.config is None:
                 status, color = "配置待修复", THEME.error
             elif editing:
-                status, color = "正在编辑 · Ctrl+S", THEME.warning
+                status, color = "正在编辑 · Enter 保存", THEME.warning
             elif self.error or self._runtime_error:
                 status, color = (
                     "未保存" if draft and draft.dirty else "已保存", THEME.error)
             elif draft and draft.dirty:
                 status, color = "未保存 · Ctrl+S", THEME.warning
+            elif learned:
+                status, color = f"临时规则 {learned} · Ctrl+S 保存", THEME.warning
             if running and desired != config:
                 status += (" · 同步中" if self._runtime_working and self._runtime_target else
                            " · 运行配置待更新 · F6")
@@ -694,10 +728,10 @@ class KiriApp(App[int]):
                               f"运行 {group.running}/{group.total}")
                 elif learning_counts:
                     target = (f"学习 {'开' if group.learn else '关'} · "
-                              f"{format_learning_counts(learning_counts)}")
+                              f"候选 {sum(learning_counts)}")
                 else:
                     target = (f"学习 {'开' if group.learn else '关'} · "
-                              f"服务 {group.enabled}/{group.total}")
+                              f"规则 {group.enabled}/{group.total}")
                 cells = {
                     "name": Text(f"{marker} {row.name}", style=f"bold {THEME.accent}",
                                  overflow="ellipsis", no_wrap=True),
@@ -756,7 +790,7 @@ class KiriApp(App[int]):
                     table.update_cell(self._row_keys[row], key, value)
                     self._cells[row, key] = value
         if not statistics_only:
-            subtitle = Text("" if rows else "暂无分组或服务")
+            subtitle = Text("" if rows else "暂无代理入口 · a 新增")
             if table.border_subtitle != subtitle:
                 table.border_subtitle = subtitle
 
@@ -779,10 +813,10 @@ class KiriApp(App[int]):
             self._details_key = key
             state = record.status if record is not None else self._route_state(owner, route)
             text = (
-                f"{'临时学习服务' if record is not None else '组内服务'}  "
+                f"{'临时规则' if record is not None else '精确规则'}  "
                 f"{format_endpoint(route.match_host or '—', route.target_port)}\n"
-                f"所属分组  {row.group}\n"
-                f"共享入口  {format_endpoint(LISTEN_HOST, owner.listen_port)}\n"
+                f"所属入口  {row.group}\n"
+                f"SOCKS5  {format_endpoint(LISTEN_HOST, owner.listen_port)}\n"
                 f"状态  {state}\n"
                 f"勾选  {'启用' if (record.enabled if record else route.enabled) else '停用'}\n"
                 f"目标上游  {format_endpoint(route.target_host, route.target_port)}\n"
@@ -791,11 +825,10 @@ class KiriApp(App[int]):
                 + ("备用主机  " + " → ".join(route.fallback_hosts) + "\n"
                    if route.fallback_hosts else "")
                 + (f"\n候选 IP  {record.peer_host}\n失败次数  {record.failures}\n"
-                   f"{record.detail}\n\nSpace 临时启停 · e/s 纳入草稿\n"
-                "临时规则尚未保存；纳入后 Ctrl+S 保存"
+                   f"{record.detail}\n\n临时规则已生效；Ctrl+S 保存到这个代理入口。"
                    if record is not None else
-                   "\nSpace 修改草稿勾选 · e/o 编辑 · Ctrl+S 保存 · 运行中自动同步"))
-            self.query_one("#details-small", Static).update(text)
+                   "\n有效草稿在运行中自动同步。"))
+            self.query_one("#details-small", Static).update(detail_text(text))
             return
         view = self._views.get(name)
         actual = self._running_services.get(name) if group is None else None
@@ -814,19 +847,16 @@ class KiriApp(App[int]):
         self._details_key = key
         if group is not None and group.selected is not None:
             text = (
-                f"SOCKS5 分组  {name}\n"
+                f"代理入口  {name}\n"
                 f"草稿状态  {group.state if self.manager.running else '编辑中'}\n"
                 f"入口勾选  {'启用' if group.selected else '停用'}\n"
                 f"实际监听  {'运行' if group.listening else '未运行'}\n"
-                f"共享入口  {format_endpoint(LISTEN_HOST, group.listen_port)}\n"
+                f"SOCKS5  {format_endpoint(LISTEN_HOST, group.listen_port)}\n"
                 f"TLS 自学习  {'开启' if group.learn else '关闭'}\n"
-                f"服务启用  {group.enabled}/{group.total}\n"
+                f"规则启用  {group.enabled}/{group.total}\n"
                 f"连接  {group.active}\n"
                 f"速率 ↑ {format_bytes(rate_up)}/s  ↓ {format_bytes(rate_down)}/s\n\n"
-                "空组勾选后按 F5 也可监听；学习验证成功的服务自动显示在组下。\n"
-                "Space 勾选入口 · a 新增组内服务 · e 编辑分组\n"
-                "o 编辑服务列表 · b 学习记录 · Ctrl+L 切换学习\n"
-                "Ctrl+S 仅保存 · F5 启停；运行中的有效草稿自动同步")
+                "客户端使用这个 SOCKS5 端口；验证通过的学习规则自动生效，Ctrl+S 保存。")
         elif group is not None:
             text = (
                 f"分组  {name}\n"
@@ -836,12 +866,9 @@ class KiriApp(App[int]):
                 f"连接  {group.active}\n"
                 f"速率 ↑ {format_bytes(rate_up)}/s\n"
                 f"速率 ↓ {format_bytes(rate_down)}/s\n\n"
-                "成员\n" + json.dumps(list(group.members), ensure_ascii=False)
-                + "\n\nSpace / + / - 操作整组\n"
-                "Enter 展开 / 折叠分组\ne 编辑分组\n"
-                "d 删除分组，保留服务状态")
+                "成员\n" + "\n".join(f"  {member}" for member in group.members))
         elif view is None:
-            text = "暂无服务\n\n按 a 新增服务，g 新增分组。\nCtrl+S 保存 · F5 独立启停。"
+            text = "暂无代理入口\n\n按 a 新增入口，填写用途与代理端口。"
         else:
             section, snapshot = view.section, view.stats
             protocol = section.get("protocol", "tcp")
@@ -883,7 +910,7 @@ class KiriApp(App[int]):
                 f"速率 ↑ {format_bytes(rate_up)}/s\n"
                 f"速率 ↓ {format_bytes(rate_down)}/s\n\n"
                 f"最近错误\n{snapshot.last_error if snapshot and snapshot.last_error else '无'}")
-        self.query_one("#details-small", Static).update(text)
+        self.query_one("#details-small", Static).update(detail_text(text))
 
     def _refresh_diff(self):
         if (self._editing_inline
@@ -891,12 +918,14 @@ class KiriApp(App[int]):
             return
         draft, config = self.store.snapshot, self.manager.config
         error = draft.error if draft else self.store.error
+        learned = self._learning_to_save()
         previous = self._diff_key
         if (previous is not None and previous[0] is draft
                 and previous[1] is config and previous[2:] == (
-                    error, self.manager.running, self._runtime_error)):
+                    error, self.manager.running, self._runtime_error, learned)):
             return
-        self._diff_key = (draft, config, error, self.manager.running, self._runtime_error)
+        self._diff_key = (draft, config, error, self.manager.running,
+                          self._runtime_error, learned)
         text = Text()
         if error:
             text.append(f"配置待修复：{error}\n\n", style=THEME.error)
@@ -922,6 +951,13 @@ class KiriApp(App[int]):
                             style=THEME.success)
             else:
                 text.append("没有文本差异，配置已同步。", style=THEME.success)
+            if learned:
+                text.append("\n\n待保存的学习规则 · Ctrl+S 保存\n", style=THEME.warning)
+                for name, rules in learned.items():
+                    for rule in rules:
+                        text.append(
+                            f"  {name}  {format_endpoint(rule.match_host, rule.target_port)}"
+                            f" → {rule.target_host}\n", style=THEME.success)
         self.query_one("#draft-diff", Static).update(text)
 
     def _refresh_logs(self):
@@ -986,13 +1022,17 @@ class KiriApp(App[int]):
             if navigation:
                 navigation.append(" ")
             active = panel == current or panel == "help-view" and spec.secondary
-            style = (f"bold {THEME.background} on {THEME.accent}" if active else "")
-            navigation.append(f" {key} ", style=style or f"bold {THEME.secondary}")
-            navigation.append(f"{label} ", style=style or THEME.foreground)
-        self._update_static("panel-nav", navigation)
+            if active:
+                navigation.append(
+                    f" {key} {label} ", style=f"bold {THEME.background} on {THEME.accent}")
+            else:
+                navigation.append(f" {key} ", style=f"bold {THEME.secondary}")
+                navigation.append(f"{label} ", style=THEME.variables["text-muted"])
         bottom = self.query_one("#bottom", ContentSwitcher)
-        if bottom.border_title != spec.label:
-            bottom.border_title = spec.label
+        if spec.secondary:
+            navigation.append(f" › {spec.label}", style=f"bold {THEME.accent}")
+        if bottom.border_title != navigation.markup:
+            bottom.border_title = navigation
         row = self.selected_row
         scope = "全部服务"
         if self.filter_selected:
@@ -1001,12 +1041,23 @@ class KiriApp(App[int]):
                 f"{'分组' if row and row.kind == 'group' else '服务'} "
                 f"{row.name if row else '—'}")
         if current == "learning-view":
-            subtitle = f"{self.query_one(LearnPanel).service_name or '—'} · TLS 自学习"
+            panel = self.query_one(LearnPanel)
+            owner = panel.service_name
+            subtitle = f"{owner or '—'}"
+            if panel.listen_port is not None:
+                subtitle += f" · SOCKS5 {format_endpoint(LISTEN_HOST, panel.listen_port)}"
+            subtitle += " · 自动学习"
+            counts = self._learning_counts.get(owner)
+            if counts:
+                subtitle += f" · {format_learning_counts(counts)}"
         elif current == "log-view":
             level = "仅错误" if self.errors_only else "全部级别"
-            playback = "已暂停" if self._paused_logs is not None else "实时"
+            log = self.query_one("#logs", RichLog)
+            playback = ("已暂停" if self._paused_logs is not None else
+                        "历史 · End 最新" if log.max_scroll_y and
+                        not log.is_vertical_scroll_end else "实时")
             mode = "原始" if self.raw_logs else "简洁"
-            subtitle = f"{mode} · {scope} · {level} · {playback}"
+            subtitle = f"{mode} · f {scope} · w {level} · {playback}"
             if self._log_query:
                 subtitle += f" · 搜索：{self._log_query}"
         else:
@@ -1019,7 +1070,7 @@ class KiriApp(App[int]):
                 "help-view": "操作菜单 · 当前项说明",
             }.get(current, "")
         label = Text(subtitle, no_wrap=True, overflow="ellipsis")
-        if bottom.border_subtitle != label:
+        if bottom.border_subtitle != label.markup:
             bottom.border_subtitle = label
 
     def _selected_services(self) -> tuple[str, ...]:
@@ -1062,13 +1113,7 @@ class KiriApp(App[int]):
 
     @on(DataTable.RowSelected, "#services")
     def row_selected(self):
-        row = self._focused_row()
-        if row is None:
-            return
-        if row.kind == "group":
-            self.action_toggle_group_expansion()
-        else:
-            self.action_edit_selected()
+        self.action_edit_selected()
 
     @property
     def _editing_inline(self):
@@ -1117,7 +1162,7 @@ class KiriApp(App[int]):
                 and not self._editing_inline)
 
     def action_toggle_log_mode(self):
-        if self._log_actions_active():
+        if self._interaction_context.log_actions:
             self.raw_logs = not self.raw_logs
             self._refresh_logs()
             self._refresh_help()
@@ -1128,9 +1173,6 @@ class KiriApp(App[int]):
             self._refresh_logs()
             self._refresh_connections()
 
-    def _log_actions_active(self):
-        return self._interaction_context.log_actions
-
     def _matches_log(self, event, members):
         return ((self.raw_logs or not event.detail or event.level == "ERROR")
                 and (not self.errors_only or event.level == "ERROR")
@@ -1140,19 +1182,19 @@ class KiriApp(App[int]):
                      f"{event} {event.summary}".casefold()))
 
     def action_toggle_log_errors(self):
-        if self._log_actions_active():
+        if self._interaction_context.log_actions:
             self.errors_only = not self.errors_only
             self._refresh_logs()
 
     def action_toggle_log_pause(self):
-        if self._log_actions_active():
+        if self._interaction_context.log_actions:
             self._paused_logs = (
                 tuple(self.manager.logs) if self._paused_logs is None else None)
             self._refresh_logs()
             self._refresh_help()
 
     def action_export_logs(self):
-        if not self._log_actions_active() or self._exporting:
+        if not self._interaction_context.log_actions or self._exporting:
             return
         members = frozenset(self._selected_services()) if self.filter_selected else None
         events = self.manager.logs if self._paused_logs is None else self._paused_logs
@@ -1225,8 +1267,7 @@ class KiriApp(App[int]):
         if self._return_from_help():
             return
         panel_id = self.query_one("#bottom", ContentSwitcher).current
-        focus_id = self.focused.id if self.focused is not None else "services"
-        self._help_return = (panel_id, focus_id or "services")
+        self._help_return = panel_id
         self._show_panel("help-view")
 
     def _menu_actions(self):
@@ -1240,19 +1281,19 @@ class KiriApp(App[int]):
         commands = []
         for command in MENU_ACTIONS:
             reason = ""
-            if command.focus_main and not self.store.loaded:
-                reason = "配置无法读取"
-            elif command.focus_main and self.busy:
-                reason = "正在处理配置"
-            elif not context.allows(command.action):
-                reason = "当前不可用"
-            elif command.action in {"edit_selected", "delete_selected"} and row is None:
-                reason = "请先选择当前项"
-            elif command.action in {"edit_routes", "toggle_learning"} and not socks:
+            if not context.allows(command.action):
+                reason = ("正在处理配置" if self.busy else
+                          "配置无法读取" if not self.store.loaded else "当前不可用")
+            elif command.action == "edit_routes" and not socks:
                 reason = "仅适用于 SOCKS5 入口"
+            elif command.action == "add_service" and row is None:
+                reason = "先新增代理入口"
+            elif command.action == "show_diagnostics" and not self.manager.running:
+                reason = "先按 F5 启动"
             label = command.label
             if command.action == "add_service":
-                label = "新增组内服务" if group is not None else "新增独立服务"
+                label = ("添加精确规则" if group is not None or row is None
+                         else "新增独立服务")
             commands.append(replace(command, label=label, reason=reason))
         return tuple(commands)
 
@@ -1263,7 +1304,7 @@ class KiriApp(App[int]):
         row = self.selected_row
         context = (
             f"当前：{row.group + ' / ' if row.group else ''}{row.name}"
-            if row is not None else "尚无分组或服务 · 先选择“新增分组”")
+            if row is not None else "暂无代理入口 · 选择“新增代理入口”")
         if not self.store.loaded:
             context = "配置无法读取 · 可查看历史或重新读取文件"
         self.query_one(MorePanel).set_actions(self._menu_actions(), context)
@@ -1283,15 +1324,14 @@ class KiriApp(App[int]):
             self._refresh_more()
             return
         self._return_from_help()
-        if command.focus_main:
-            self.screen.set_focus(self.query_one("#services", DataTable))
+        # 菜单动作按主列表作用域执行，需在派发前同步聚焦。
+        self.screen.set_focus(self.query_one("#services", DataTable))
         await self.run_action(command.action)
 
     def _return_from_help(self):
         if self.query_one("#bottom", ContentSwitcher).current != "help-view":
             return False
-        panel_id, focus_id = self._help_return or ("log-view", "services")
-        self._show_panel(panel_id, focus_id)
+        self._show_panel(self._help_return or "log-view", "services")
         return True
 
     def action_show_connections(self):
@@ -1317,15 +1357,17 @@ class KiriApp(App[int]):
         actual = next((service for service in self.manager.config.services
                        if service.name == name), None)
         if self._learning_owner(row) != name or name is None:
-            error = "所选服务已切换；学习面板跟随当前 SOCKS5 分组或服务。"
+            error = "所选入口已切换；学习面板跟随当前 SOCKS5 入口。"
         elif section is None:
             error = ("配置无法读取；仍运行入口的学习记录仅供查看。"
                      if not self.store.loaded else
-                     "服务已删除或重命名；仍运行入口的学习记录仅供查看。")
+                     "入口已删除或重命名；仍运行入口的学习记录仅供查看。")
         elif not listener and section.get("protocol", "tcp") != "socks5":
             error = "自学习仅适用于 SOCKS5 服务。"
         elif self.store.snapshot is not None and self.store.snapshot.config is None:
             error = f"配置待修复：{self.store.snapshot.error}"
+        elif actual is not None and section.get("listen_port") != actual.listen_port:
+            error = "代理端口已修改；等待运行配置同步后再操作学习规则。"
         elif require_running and name not in self.store.enabled:
             error = "入口在草稿中已取消勾选；不可切换临时规则。"
         elif require_running and (
@@ -1373,7 +1415,7 @@ class KiriApp(App[int]):
                 context_error=(
                     "配置无法读取；修复配置文件后按 r 重载。"
                     if not self.store.loaded else
-                    "请在主列表选择 SOCKS5 分组或服务，学习记录会自动跟随。"))
+                    "请在主列表选择 SOCKS5 入口，学习记录会自动跟随。"))
             self._refresh_panel_label()
             return
         section, actual, error = self._learning_context(name, require_running=False)
@@ -1384,6 +1426,7 @@ class KiriApp(App[int]):
                                     and actual.protocol == "socks5") else ())
         if not error and (not self.manager.running or actual is None):
             error = "入口未运行；当前可编辑配置，F5 启动后开始观察 TLS 请求。"
+        stats = self.manager.snapshot().get(name)
         panel.update_learning(
             name, records,
             draft_enabled=draft_enabled,
@@ -1391,6 +1434,9 @@ class KiriApp(App[int]):
                              and actual.protocol == "socks5"
                              else None),
             context_error=error,
+            listen_port=(actual.listen_port if actual is not None else
+                         section.get("listen_port") if section is not None else None),
+            accepted=stats.accepted if stats is not None else 0,
             group=(any(group.name == name for group in self.manager.config.groups)
                    or self.store.loaded and self.store.is_listener_group(name)))
         self._refresh_panel_label()
@@ -1489,9 +1535,9 @@ class KiriApp(App[int]):
                         if (route.match_host, route.target_port) == (record.host, record.port)), None)
         selected = MainRow("route", adopted.name, row.group) if adopted is not None else row
         self.refresh_view(select=selected)
-        self._show_feedback(f"已纳入 {count} 条学习服务到草稿 · Ctrl+S 保存")
+        self._show_feedback(f"已纳入 {count} 条学习规则到草稿 · Ctrl+S 保存")
         if edit and adopted is not None:
-            self._open_routes(row.group, key=adopted.name, direct=True)
+            self._open_routes(row.group, key=adopted.name)
 
     def action_show_diagnostics(self):
         if not self._main_view_active():
@@ -1501,7 +1547,7 @@ class KiriApp(App[int]):
             return
         row = self.selected_row
         if row is not None and row.kind == "learned":
-            self._show_feedback("临时服务可先按 s 纳入草稿并保存，再进行诊断")
+            self._show_feedback("Ctrl+S 保存当前学习规则后可进行诊断")
             return
         name = self._learning_owner(row)
         service = self._running_services.get(name)
@@ -1529,6 +1575,7 @@ class KiriApp(App[int]):
         if panel.running:
             return
         panel.running = True
+        panel.query_one("#diagnostic-results").focus()
         self._diagnostic_generation += 1
         name = event.route.name if event.route is not None else event.service.name
         panel.show_report(f"正在诊断 {event.service.name} / {name}…\nCtrl+T 可取消")
@@ -1666,24 +1713,19 @@ class KiriApp(App[int]):
             self.action_show_diff()
             self._show_feedback("历史版本已载入草稿 · Ctrl+S 保存")
 
-    def action_edit_routes(self, *, direct=False):
-        context = self._interaction_context
-        from_help = context.panel_id == "help-view" and context.editable
-        row = self.selected_row if from_help else self._focused_row()
+    def action_edit_routes(self):
+        row = self._focused_row()
         if row is None:
-            if from_help:
-                self._show_feedback("请先在主列表选择 SOCKS5 分组或服务")
             return
-        if from_help:
-            self._return_from_help()
         group = self._listener_group_for_row(row)
         if group is not None:
             if row.kind == "learned":
                 self._adopt_learned_row(row, edit=True)
             else:
-                self._open_routes(
-                    group.name, key=row.name if row.kind == "route" else None,
-                    direct=direct)
+                self._open_routes(group.name)
+                if row.kind == "route":
+                    options = self.query_one("#routes-list", OptionList)
+                    options.highlighted = options.get_option_index(row.name)
             return
         if row.kind != "service" or row.name not in self.store.names:
             return
@@ -1692,15 +1734,11 @@ class KiriApp(App[int]):
             return
         self._open_routes(row.name)
 
-    def _open_routes(self, owner, *, key=None, add=False, direct=False):
+    def _open_routes(self, owner, *, key=None, add=False):
         self.editing_routes = True
         self.add_class("editing-routes")
         editor = self.query_one(RoutesEditor)
-        editor.edit(owner, key=key if direct else None, add=add, direct=direct)
-        if key is not None and not direct and not add:
-            options = editor.query_one("#routes-list", OptionList)
-            if key in {option.id for option in options.options}:
-                options.highlighted = options.get_option_index(key)
+        editor.edit(owner, key=key, add=add)
         self._refresh_help()
         self._update_layout()
 
@@ -1743,19 +1781,18 @@ class KiriApp(App[int]):
                 field.value = ""
                 self._log_query = ""
                 self.remove_class("searching-logs")
-                self.query_one("#logs", RichLog).focus()
                 self._refresh_logs()
-                self._refresh_help()
-                return
-            if context.area == FocusArea.DETAILS:
-                spec = PANEL_BY_ID[context.panel_id]
-                self.query_one(f"#{spec.focus_id}").focus()
-                self._refresh_help()
-                return
             if context.area == FocusArea.MAIN and self._feedback:
                 self._clear_feedback()
                 return
             self.query_one("#services", DataTable).focus()
+
+    def action_switch_area(self):
+        if self._main_view_active():
+            context = self._interaction_context
+            target = (PANEL_BY_ID[context.panel_id].focus_id
+                      if context.area == FocusArea.MAIN else "services")
+            self.query_one(f"#{target}").focus()
 
     def action_next_row(self):
         if self._list_focused():
@@ -1785,9 +1822,12 @@ class KiriApp(App[int]):
 
     def action_add_service(self):
         if self._list_focused():
+            if self.selected_row is None:
+                self._edit_group(None)
+                return
             group = self._listener_group_for_row(self.selected_row)
             if group is not None:
-                self._open_routes(group.name, add=True, direct=True)
+                self._open_routes(group.name, add=True)
                 return
             self._service_return_row = None
             self.push_screen(ServiceEditor(self.store), self._edited)
@@ -1798,8 +1838,10 @@ class KiriApp(App[int]):
             return
         if row.kind == "group" and row.name in self.store.groups:
             self._edit_group(row.name)
-        elif row.kind in ("route", "learned"):
-            self.action_edit_routes(direct=True)
+        elif row.kind == "route":
+            self._open_routes(row.group, key=row.name)
+        elif row.kind == "learned":
+            self._adopt_learned_row(row, edit=True)
         elif row.kind == "service" and row.name in self.store.names:
             self._service_return_row = row
             self.push_screen(ServiceEditor(self.store, row.name), self._edited)
@@ -1809,7 +1851,7 @@ class KiriApp(App[int]):
         if row is None:
             return
         if row.kind == "learned":
-            self._show_feedback("临时服务按 Space 停用，按 s 纳入草稿后可编辑")
+            self._show_feedback("临时规则按 Space 停用；Ctrl+S 保存后可删除，Enter 可编辑")
             return
         previous = self.store.text
         label = row.name
@@ -1900,16 +1942,6 @@ class KiriApp(App[int]):
                 if child is not None:
                     self.refresh_view(select=child)
 
-    def action_toggle_group_expansion(self):
-        row = self._focused_row()
-        if row is not None and row.kind == "group":
-            name = row.name
-            if name in self._collapsed:
-                self._collapsed.remove(name)
-            else:
-                self._collapsed.add(name)
-            self.refresh_view()
-
     def action_add_group(self):
         if self._list_focused():
             self._edit_group(None)
@@ -1950,17 +1982,52 @@ class KiriApp(App[int]):
 
     async def _save_config(self):
         try:
-            await asyncio.to_thread(self.store.save)
+            learned = await self._persist_config()
             self.error = self._runtime_error
             if self.store.history_error:
-                self.manager.log("ERROR", self.store.history_error)
                 self._show_feedback(self.store.history_error, error=True)
             else:
-                self._show_feedback(f"已保存 {self.store.path.name}")
+                self._show_feedback(
+                    f"已保存 {self.store.path.name}"
+                    + (f" · 新增 {learned} 条学习规则" if learned else ""))
         except (ValueError, OSError) as exc:
             self._show_error(str(exc))
         finally:
             self._finish_operation()
+
+    async def _persist_config(self) -> int:
+        learned = self._collect_learning()
+        await asyncio.to_thread(self.store.save)
+        if self.store.history_error:
+            self.manager.log("ERROR", self.store.history_error)
+        return learned
+
+    def _collect_learning(self):
+        routes = self._learning_to_save()
+        return self.store.adopt_learning(routes) if routes else 0
+
+    def _learning_to_save(self):
+        """只接纳仍属于同一运行入口、同一端口的已启用验证结果。"""
+        draft = self.store.snapshot
+        if (not self.manager.running or not self._runtime_target
+                or draft is None or draft.config is None):
+            return {}
+        running = {service.name: service for service in self.manager.config.services}
+        routes = {}
+        for name in draft.listener_groups:
+            desired, actual = draft.services.get(name), running.get(name)
+            if (desired is None or actual is None
+                    or not desired.learn or not actual.learn
+                    or replace(actual, routes=desired.routes) != desired):
+                continue
+            reserved = {(rule.match_host, rule.target_port) for rule in desired.routes}
+            learned = tuple(record.rule for record in self.manager.learning_snapshot(name)
+                            if record.service == name and record.enabled
+                            and record.rule is not None
+                            and (record.host, record.port) not in reserved)
+            if learned:
+                routes[name] = learned
+        return routes
 
     def action_toggle_running(self):
         self._set_running(not self._runtime_target)
@@ -1994,7 +2061,7 @@ class KiriApp(App[int]):
             if (self.editing_group or self.editing_routes
                     and self.query_one(RoutesEditor).editing_route):
                 self._show_feedback(
-                    "启动使用已确认的配置；当前表单尚未保存，Ctrl+S 保存后才会生效")
+                    "启动使用已确认的配置；当前表单尚未保存，Enter 保存后生效")
             self._runtime_target = True
             self._queue_runtime("apply", config)
         self.refresh_view()
@@ -2086,9 +2153,12 @@ class KiriApp(App[int]):
             return
         if len(self.screen_stack) != 1:
             return
-        if self.store.dirty:
+        pending = sum(len(rules) for rules in self._learning_to_save().values())
+        if self.store.dirty or pending:
             self.push_screen(ChoiceDialog(
-                "退出 Kiri", "配置有未保存修改。退出将停止全部转发连接。",
+                "退出 Kiri",
+                (f"有 {pending} 条学习规则尚未保存。" if pending else "配置有未保存修改。")
+                + "退出将停止全部转发连接。",
                 [("cancel", "取消"), ("discard", "丢弃并退出"), ("save", "保存并退出")]),
                 self._quit_choice)
         else:
@@ -2099,16 +2169,14 @@ class KiriApp(App[int]):
             self.exit(0)
         elif choice == "save":
             self._set_busy(True)
-            self.run_worker(self._save_exit(), group="config")
+            self.run_worker(self._save_and_exit(), group="config")
 
-    async def _save_exit(self):
+    async def _save_and_exit(self):
         try:
-            await asyncio.to_thread(self.store.save)
+            await self._persist_config()
         except (ValueError, OSError) as exc:
             self._show_error(str(exc))
         else:
-            if self.store.history_error:
-                self.manager.log("ERROR", self.store.history_error)
             self.exit(0)
         finally:
             self._set_busy(False)

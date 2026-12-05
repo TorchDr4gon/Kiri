@@ -17,7 +17,7 @@ from kiri_view import MainRow
 from kiri_widgets import KeyboardChoice, MemberChecklist
 
 from .helpers import make_store
-from .tui import OfflineManager, cancel_form, cell, choose, fill_input, settle, text
+from .tui import OfflineManager, cancel_form, cell, choose, fill_input, settle, text, visible_text
 
 
 SOURCE = '''enable = ["uu"]
@@ -137,7 +137,7 @@ def test_empty_group_checkbox_saves_offline_and_runs_only_after_f5(config_dir, s
             assert actual.protocol == "socks5" and actual.learn and not actual.routes
             assert app._rows == [group]
             assert "运行 1 个入口" in text(app, "#summary")
-            assert "临时服务" not in text(app, "#summary")
+            assert "临时规则" not in text(app, "#summary")
             app.manager.log("INFO", "empty group learning", "uu")
             app.manager.log("INFO", "other entry", "other")
             await pilot.press("f")
@@ -251,7 +251,7 @@ def test_learning_panel_survives_unreadable_reload_and_keeps_running_group_visib
             assert app.manager.config is active
             assert MainRow("group", "uu") in app._rows
             assert MainRow("service", "uu") not in app._rows
-            assert "分组 uu" in text(app, "#learning-detail")
+            assert "代理入口 uu" in text(app, "#learning-detail")
             assert len(app.manager.applied) == 1
 
     asyncio.run(check())
@@ -284,11 +284,10 @@ def test_manual_children_share_port_toggle_individually_and_edit_inline(config_d
             await pilot.press("e")
             editor = app.query_one(RoutesEditor)
             assert app.editing_routes and editor.editing_route
-            assert editor.direct
             assert editor.editing_key == child.name and editor.listener_group
             assert len(app.screen_stack) == 1
-            assert not editor.query_one("#route-name").display
-            assert not editor.query_one("#route-name-label").display
+            assert not editor.query_one("#route-name-field").display
+            assert "规则名称" not in visible_text(app, editor)
             assert not list(editor.query("Button, Checkbox, Select"))
             first = editor.query_one("#route-match_host", Input)
             for key in (
@@ -339,7 +338,7 @@ def test_manual_children_share_port_toggle_individually_and_edit_inline(config_d
             second = "second.example.test:8443"
             await choose(app, pilot, "route", second, "uu")
             await pilot.press("o")
-            assert not editor.editing_route and not editor.direct
+            assert not editor.editing_route
             await pilot.press("enter")
             assert editor.editing_route and editor.editing_key == second
             assert app.focused is first
@@ -406,7 +405,7 @@ target_port = 443
             await pilot.press("o")
             editor = app.query_one(RoutesEditor)
             assert not editor.editing_route and editor.listener_group
-            assert text(app, "#routes-title") == "分组 uu · 子服务"
+            assert text(app, "#routes-title") == "精确规则 · uu"
             options = editor.query_one("#routes-list", OptionList)
             for index, identity in enumerate((first.name, second.name)):
                 option = options.get_option_at_index(index)
@@ -509,7 +508,7 @@ target_port = 8443
                 app, pilot, match_host="Moved.Example.Test.", target_port="8443")
             identity = "moved.example.test:8443"
             assert not editor.editing_route and not editor.has_class("invalid")
-            assert not app.editing_routes and editor.direct
+            assert not app.editing_routes
             assert MainRow("route", identity, "uu") in app._rows
             assert MainRow("route", identity, "vv") in app._rows
             assert MainRow("route", "api.example.test:443", "uu") not in app._rows
@@ -550,7 +549,7 @@ def test_positional_children_follow_actual_selected_entry_after_delete_and_compl
             assert app._row_route(app.selected_row).gap_ms == 7
             await pilot.press("o")
             editor = app.query_one(RoutesEditor)
-            assert not editor.editing_route and not editor.direct
+            assert not editor.editing_route
             if delete_first:
                 await pilot.press("home", "d")
                 assert not editor.editing_route
@@ -572,11 +571,7 @@ def test_positional_children_follow_actual_selected_entry_after_delete_and_compl
             assert app.selected_row == selected
             assert not app.store.dirty
             assert app.store.path.read_text(encoding="utf-8") == app.store.text
-            if delete_first:
-                assert not app.editing_routes and editor.direct
-            else:
-                assert app.editing_routes and not editor.direct
-                assert editor._selected_key() == identity
+            assert not app.editing_routes
             assert app._row_route(app.selected_row).gap_ms == 7
             third = MainRow("route", "@1" if delete_first else "@2", "uu")
             assert app._row_route(third).gap_ms == 9
@@ -618,7 +613,7 @@ def test_group_child_without_port_edits_and_submits_with_default_443(config_dir)
             await pilot.press("ctrl+s")
             await settle(app, pilot)
             assert not editor.editing_route and not editor.has_class("invalid")
-            assert not app.editing_routes and editor.direct
+            assert not app.editing_routes
             assert app.selected_row == row
             assert not app.store.dirty
             assert app.store.path.read_text(encoding="utf-8") == app.store.text
@@ -682,7 +677,7 @@ def test_incomplete_disabled_group_child_can_be_created_and_repaired_without_nam
             await pilot.press("n", "ctrl+s")
             await settle(app, pilot)
             assert not editor.editing_route and not editor.has_class("invalid")
-            assert not app.editing_routes and editor.direct
+            assert not app.editing_routes
             assert not app.store.dirty
             assert app.store.path.read_text(encoding="utf-8") == app.store.text
             entry, = app.store.data["groups"]["uu"]["services"]
@@ -701,7 +696,7 @@ def test_incomplete_disabled_group_child_can_be_created_and_repaired_without_nam
             identity = "second.example.test:8443"
             assert pending not in app._rows
             assert MainRow("route", identity, "uu") in app._rows
-            assert app.editing_routes and not editor.direct
+            assert not app.editing_routes
             assert not app.store.dirty
             saved = app.store.path.read_bytes()
             assert saved != disk and saved == app.store.text.encode("utf-8")
@@ -728,7 +723,7 @@ def test_learning_changes_add_scoped_children_even_while_group_collapsed(config_
                 app._tick()
             assert app._rows == [MainRow("group", "uu")]
             assert app._groups["uu"].total == 1
-            assert "临时服务 1" in text(app, "#summary")
+            assert "临时规则 1" in text(app, "#summary")
             await pilot.press("right")
             assert app._rows == [
                 MainRow("group", "uu"), MainRow("learned", "learned-api", "uu")]
@@ -736,10 +731,10 @@ def test_learning_changes_add_scoped_children_even_while_group_collapsed(config_
             assert "learned-api" not in cell(app, app._rows[1], "name").plain
             assert cell(app, app._rows[1], "target").plain == "192.0.2.50:443"
             await pilot.press("down", "i")
-            assert "临时学习服务  learn.example.test:443" in text(app, "#details-small")
+            assert "临时规则  learn.example.test:443" in text(app, "#details-small")
             assert "learned-api" not in text(app, "#details-small")
-            assert "所属分组  uu" in text(app, "#details-small")
-            assert "共享入口  127.0.0.1:18443" in text(app, "#details-small")
+            assert "所属入口  uu" in text(app, "#details-small")
+            assert "SOCKS5  127.0.0.1:18443" in text(app, "#details-small")
 
     asyncio.run(check())
 
@@ -780,8 +775,8 @@ def test_learned_children_toggle_temporarily_and_adopt_only_their_group(config_d
                        for section in app.store.data["groups"]["uu"]["services"])
             if action == "e":
                 editor = app.query_one(RoutesEditor)
-                assert editor.editing_route and editor.direct
-                assert not editor.query_one("#route-name").display
+                assert editor.editing_route
+                assert not editor.query_one("#route-name-field").display
                 assert app.focused is editor.query_one("#route-match_host", Input)
                 await pilot.press("escape")
                 assert not app.editing_routes
@@ -817,7 +812,7 @@ def test_learning_panel_and_draft_switch_resolve_the_group_from_every_row(config
             await pilot.press("b")
             panel = app.query_one(LearnPanel)
             assert panel.service_name == "uu"
-            assert "分组 uu" in text(app, "#learning-detail")
+            assert "代理入口 uu" in text(app, "#learning-detail")
             await pilot.press("ctrl+l")
             await settle(app, pilot)
             assert not app.store.snapshot.listener_groups["uu"].learn

@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from rich.text import Text
-from textual.widgets import ContentSwitcher, DataTable, OptionList, RichLog, Static
+from textual.widgets import ContentSwitcher, DataTable, OptionList, RichLog
 
 import kiri_diagnostics
 from kiri_tui import KiriApp
@@ -20,7 +20,7 @@ PANELS = (
     ("learning-view", "2", "学习"),
     ("connections-view", "3", "连接"),
     ("detail-view", "4", "详情"),
-    ("help-view", "?", "更多"),
+    ("help-view", "?", "操作"),
 )
 ADVANCED_PANELS = {
     "diff-view": "差异",
@@ -47,10 +47,8 @@ def navigation_app(config_dir):
 
 
 def assert_current_panel(app):
-    navigation = app.query_one("#panel-nav", Static)
-    assert not navigation.can_focus
-    rendered = navigation.content
-    assert isinstance(rendered, Text)
+    bottom = app.query_one("#bottom", ContentSwitcher)
+    rendered = Text.from_markup(bottom.border_title)
     current = app.query_one("#bottom", ContentSwitcher).current
     active_panel = "help-view" if current in ADVANCED_PANELS else current
     positions = []
@@ -63,15 +61,14 @@ def assert_current_panel(app):
                 app.console, index).bgcolor is not None
             assert highlighted is (panel == active_panel)
     assert positions == sorted(positions)
-    assert len(rendered.plain.split()) == 10
-    title = ADVANCED_PANELS.get(current) or next(
-        label for panel, _, label in PANELS if panel == current)
-    assert app.query_one("#bottom", ContentSwitcher).border_title == title
+    assert len(rendered.plain.split()) == (12 if current in ADVANCED_PANELS else 10)
+    if current in ADVANCED_PANELS:
+        assert rendered.plain.endswith(f"› {ADVANCED_PANELS[current]}")
 
 
 def assert_visible_layout(app):
     for selector in (
-            "#masthead", "#summary", "#services", "#panel-nav",
+            "#masthead", "#summary", "#services",
             "#bottom", "#key-help"):
         widget = app.query_one(selector)
         assert widget.visible and widget.display
@@ -80,19 +77,17 @@ def assert_visible_layout(app):
     masthead = app.query_one("#masthead")
     assert masthead.region.height == 1
     assert masthead.content_region.height == 1
-    assert app.query_one("#summary").region.height == 2
+    assert app.query_one("#summary").region.height == (2 if app.size.width < 112 else 1)
     services = app.query_one("#services", DataTable)
-    navigation = app.query_one("#panel-nav", Static)
     bottom = app.query_one("#bottom", ContentSwitcher)
     help_line = app.query_one("#key-help")
     assert services.region.height >= 6
     assert services.region.x == bottom.region.x
     assert services.region.right == bottom.region.right
-    assert services.region.bottom <= navigation.region.y
-    assert navigation.region.height == 1
-    assert navigation.content.cell_len <= navigation.content_region.width
-    assert not list(app.query("#bottom-label"))
-    assert navigation.region.bottom <= bottom.region.y
+    assert services.region.bottom < bottom.region.y
+    title = Text.from_markup(bottom.border_title)
+    assert title.cell_len <= bottom.region.width - 4
+    assert not list(app.query("#panel-nav, #bottom-label"))
     assert bottom.region.bottom <= help_line.region.y
     assert help_line.region.height == 1
     assert "\n" not in text(app, "#key-help")
@@ -108,17 +103,17 @@ def assert_visible_layout(app):
         actions = app.query_one("#more-actions", OptionList)
         details = app.query_one("#help-details")
         assert actions.scroll_y == 0
-        assert actions.option_count == 14 and actions.highlighted is not None
+        assert actions.option_count == 9 and actions.highlighted is not None
         assert current.content_region.contains_region(actions.region)
         assert current.content_region.contains_region(details.region)
         assert actions.region.bottom <= details.region.y
         assert text(app, "#help-content").strip()
         assert visible_text(app, actions).strip()
-    visible_navigation = visible_text(app, navigation)
+    visible_navigation = visible_text(app, bottom).splitlines()[0]
     for _, key, label in PANELS:
         assert f"{key} {label}" in visible_navigation
     visible_bottom = visible_text(app, bottom).splitlines()
-    assert str(bottom.border_title) in visible_bottom[0]
+    assert title.plain in visible_bottom[0]
     assert panel_metadata(app).split(" · ")[0] in visible_bottom[-1]
 
 
@@ -187,12 +182,12 @@ def test_navigation_and_resize_preserve_focus_draft_and_stopped_runtime(
             unchanged()
 
             await pilot.press("escape", "shift+tab")
-            runtime = app.query_one("#runtime-switch", KeyboardChoice)
-            assert app.focused is runtime
+            logs = app.query_one("#logs", RichLog)
+            assert app.focused is logs
             resized = (120, 36) if app.size.height < 30 else (80, 24)
             await pilot.resize_terminal(*resized)
             await settle(app, pilot)
-            assert app.focused is runtime
+            assert app.focused is logs
             await pilot.press("tab")
             assert app.focused is services
             await pilot.press("tab")

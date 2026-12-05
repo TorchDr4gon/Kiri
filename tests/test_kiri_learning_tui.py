@@ -123,7 +123,8 @@ def test_learning_keyboard_toggle_syncs_while_running_and_saves_separately(confi
             assert "192.0.2.99" in detail and "192.0.2.10" in detail
             assert records[0].detail in detail
             assert "api.example.test:443" in detail
-            assert "草稿学习 开启 · 运行学习 开启" in detail
+            assert "自学习 开启" in detail
+            assert "草稿学习" not in detail
             assert "两轮 TLS 认证通过才生成临时规则" not in detail
             await pilot.press("space")
             assert table.get_cell_at((0, 0)).plain == "[ ]"
@@ -374,11 +375,25 @@ def test_learning_layout_scrolls_details_and_keeps_footer_visible_at_80x24(confi
             assert not table.max_scroll_x
             await pilot.press(*(["down"] * 9))
             assert panel.selected.host == "host9.example.test"
-            await pilot.press("tab", "end")
+            await pilot.press("enter", "end")
             await pilot.pause()
             assert app.focused is details
             assert details.max_scroll_y > 0 and details.is_vertical_scroll_end
             assert app.screen.region.contains_region(footer.region)
+            for width, height in ((120, 36), (180, 60), (80, 24)):
+                await pilot.resize_terminal(width, height)
+                await settle(app, pilot)
+                assert app.focused is details
+                assert panel.selected.host == "host9.example.test"
+                assert table.row_count == len(records)
+                assert sum(column.get_render_width(table) for column in table.ordered_columns) == (
+                    table.scrollable_content_region.width)
+                assert not table.max_scroll_x
+                if width >= 160:
+                    assert table.region.right == details.region.x
+                    assert table.region.y == details.region.y
+                else:
+                    assert table.region.bottom == details.region.y
 
     asyncio.run(check())
 

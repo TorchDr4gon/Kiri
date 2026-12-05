@@ -1,0 +1,34 @@
+# UU Remote 代理：SOCKS5 127.0.0.1:18443，无用户名和密码。
+# 已验证的学习规则可用 s 纳入草稿，再按 Ctrl+S 保存。
+enable = ["uu-remote"]
+verbose = true
+
+[groups.uu-remote]
+listen_port = 18443
+learn = true
+
+[[groups.uu-remote.services]]
+match_host = "api.nrd.nie.163.com"
+target_host = "60.188.233.97"
+target_port = 443
+fallback_hosts = ["123.58.184.232"]
+mode = "auto"
+gap_ms = 2
+desync = "oob"
+enabled = true
+
+[[groups.uu-remote.services]]
+match_host = "sig-dcdn-3303-h.nrd.nie.163.com"
+target_host = "124.160.160.90"
+target_port = 443
+mode = "tls"
+gap_ms = 2
+enabled = true
+
+[[groups.uu-remote.services]]
+match_host = "relay-mg-3303-h.nrd.nie.163.com"
+target_host = "223.252.194.204"
+target_port = 443
+mode = "tls"
+gap_ms = 2
+enabled = true

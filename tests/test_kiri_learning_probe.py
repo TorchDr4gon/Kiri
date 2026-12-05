@@ -12,6 +12,7 @@ import pytest
 
 import kiri_core
 import kiri_learning_probe as probe
+from .network import accepted_streams, socket_listener
 from .socks import LOOPBACK, LocalConnector
 
 
@@ -417,49 +418,53 @@ class TLSPeer:
         self.context.set_servername_callback(
             lambda ssl_object, name, initial_context: self.names.append(name))
 
-    def accepted(self, reader, writer):
-        writer.transport.pause_reading()
-        self.writers.add(writer)
+    def accepted(self, sock):
         number = len(self.tasks) + 1
-        self.tasks.append(asyncio.create_task(self.serve(reader, writer, number)))
+        task = asyncio.create_task(self.serve(sock, number))
+        self.tasks.append(task)
+        task.add_done_callback(lambda _: sock.close())
 
-    async def serve(self, reader, writer, number):
+    async def serve(self, sock, number):
+        writer = None
         try:
             if number % 2 and not self.direct_succeeds:
-                writer.transport.resume_reading()
+                reader, writer = await accepted_streams(sock)
+                self.writers.add(writer)
                 while await reader.read(65536):
                     pass                       # 仅收取 TLS 握手字节，不发送任何回复
             else:
                 if self.hold_fragment:
                     self.held.set()
                     await self.release.wait()
-                await writer.start_tls(self.context, ssl_handshake_timeout=10)
+                reader, writer = await accepted_streams(
+                    sock, ssl=self.context, ssl_handshake_timeout=10)
+                self.writers.add(writer)
                 while data := await reader.read(65536):
                     self.application_bytes += len(data)
         except OSError:
             pass
         finally:
-            try:
-                probe._abort(writer)
-                with suppress(OSError):
-                    async with asyncio.timeout(WAIT):
-                        await writer.wait_closed()
-            finally:
-                self.writers.discard(writer)
+            if writer is not None:
+                try:
+                    probe._abort(writer)
+                    with suppress(OSError):
+                        async with asyncio.timeout(WAIT):
+                            await writer.wait_closed()
+                finally:
+                    self.writers.discard(writer)
 
     @property
     def idle(self):
         return not self.writers and all(task.done() for task in self.tasks)
 
     async def __aenter__(self):
-        self.server = await asyncio.start_server(self.accepted, LOOPBACK, 0)
-        self.port = self.server.sockets[0].getsockname()[1]
+        self._listener = socket_listener(self.accepted)
+        self.port = await self._listener.__aenter__()
         return self
 
     async def __aexit__(self, *args):
         self.release.set()
-        self.server.close()
-        await self.server.wait_closed()
+        await self._listener.__aexit__(*args)
         for writer in tuple(self.writers):
             probe._abort(writer)
         for task in self.tasks:

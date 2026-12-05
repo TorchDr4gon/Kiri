@@ -15,7 +15,10 @@ from kiri_learning import LearningSnapshot
 from kiri_tui import KiriApp
 from kiri_view import MainRow, RateSampler
 from .helpers import make_store
-from .tui import OfflineManager, cell, choose, fill_input, make_app, settle, table, text
+from .tui import (
+    OfflineManager, cell, choose, fill_input, make_app, panel_metadata, settle,
+    table, text,
+)
 
 
 @contextmanager
@@ -485,26 +488,23 @@ def test_learning_candidate_changes_refresh_group_counts_without_creating_routes
             base = LearningSnapshot(
                 "first", "candidate.example", 443, "192.0.2.1",
                 "等待验证", 1, "首响应停滞，等待严格验证", False, None, 0)
-            for status, expected, label in (
-                    ("等待验证", (1, 0, 0), "待验证 1"),
-                    ("验证中", (1, 0, 0), "待验证 1"),
-                    ("TCP失败", (0, 0, 1), "失败 1"),
-                    ("冷却中", (0, 0, 1), "失败 1"),
-                    ("观察中", (0, 1, 0), "观察 1")):
+            await pilot.press("2")
+            for status, label in (
+                    ("等待验证", "待验证 1"),
+                    ("验证中", "待验证 1"),
+                    ("TCP失败", "未连通 1"),
+                    ("冷却中", "冷却 1"),
+                    ("观察中", "观察 1")):
                 records[:] = [replace(base, status=status)]
                 app._tick()
                 await pilot.pause()
-                pending, observing, failed = expected
-                assert cell(app, first, "target").plain == f"学习 开 · {label}"
+                assert cell(app, first, "target").plain == "学习 开 · 候选 1"
                 assert "待" not in cell(app, second, "target").plain
                 summary = text(app, "#summary")
-                for label, count in (
-                        ("待验证", pending), ("观察", observing), ("失败", failed)):
-                    if count:
-                        assert f"{label} {count}" in summary
-                    else:
-                        assert label not in summary
-                assert "临时服务" not in summary
+                assert "学习候选 1" in summary
+                assert "失败" not in summary
+                assert label in panel_metadata(app)
+                assert "临时规则" not in summary
                 assert tuple(app._rows) == original_rows
                 assert app._row_keys == row_keys
                 assert app.selected_row == first
@@ -515,9 +515,9 @@ def test_learning_candidate_changes_refresh_group_counts_without_creating_routes
                 base, service="second", host="unreachable.example", status="TCP失败"))
             app._tick()
             await pilot.pause()
-            assert cell(app, first, "target").plain == "学习 开 · 观察 1"
-            assert cell(app, second, "target").plain == "学习 开 · 失败 1"
-            assert "观察 1 · 失败 1" in text(app, "#summary")
+            assert cell(app, first, "target").plain == "学习 开 · 候选 1"
+            assert cell(app, second, "target").plain == "学习 开 · 候选 1"
+            assert "学习候选 2" in text(app, "#summary")
             assert "待验证" not in text(app, "#summary")
             with no_static_rebuild(), patch.object(
                     table(app), "update_cell", wraps=table(app).update_cell) as update:
@@ -527,15 +527,15 @@ def test_learning_candidate_changes_refresh_group_counts_without_creating_routes
                 await pilot.pause()
                 assert_active_updates(update, app, (first,))
                 assert cell(app, first, "active") == "3"
-                assert cell(app, first, "target").plain == "学习 开 · 观察 1"
-                assert cell(app, second, "target").plain == "学习 开 · 失败 1"
-                assert "观察 1 · 失败 1" in text(app, "#summary")
+                assert cell(app, first, "target").plain == "学习 开 · 候选 1"
+                assert cell(app, second, "target").plain == "学习 开 · 候选 1"
+                assert "学习候选 2" in text(app, "#summary")
                 assert "待验证" not in text(app, "#summary")
             records.clear()
             app._tick()
             await pilot.pause()
             assert all("待" not in cell(app, row, "target").plain for row in original_rows)
-            assert "待验证" not in text(app, "#summary")
+            assert "学习候选" not in text(app, "#summary")
             assert tuple(app._rows) == original_rows
             assert not app.store.dirty
             assert app.store.path.read_bytes() == source

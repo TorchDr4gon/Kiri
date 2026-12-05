@@ -24,7 +24,7 @@ from kiri_tui import KiriApp
 from .network import echo_server, exchange, free_port
 from .helpers import values
 from .helpers import ROOT
-from .tui import cancel_form, settle, fill_editor, panel_metadata
+from .tui import cancel_form, settle, fill_editor, fill_listener_group_form, panel_metadata
 
 
 
@@ -42,23 +42,24 @@ def test_ui_create_edit_delete_and_save(config_dir, size):
             await pilot.press("a")
             assert not list(app.screen.query(
                 "Button, Checkbox, Select, Footer, Header, TabbedContent"))
-            await fill_editor(app, pilot)
-            assert app.store.names == ["one"]
+            await fill_listener_group_form(app, pilot, "one")
+            assert set(app.store.groups) == {"one"}
             assert not app.store.dirty
             assert path.read_text(encoding="utf-8") == app.store.text
             await pilot.press("enter")
-            await fill_editor(app, pilot, "renamed", advance="enter")
-            assert app.store.names == ["renamed"]
+            await fill_listener_group_form(app, pilot, "renamed", submit="enter")
+            assert set(app.store.groups) == {"renamed"}
             assert not app.store.dirty
             assert path.read_text(encoding="utf-8") == app.store.text
             assert not app.manager.servers
             table.focus()
             await pilot.press("d")
-            assert "renamed" not in app.store.names
+            assert "renamed" not in app.store.groups
             assert app.store.dirty
             await pilot.press("ctrl+s")
             await settle(app, pilot)
             assert app.store.names == []
+            assert not app.store.groups
             await pilot.press("q")
         assert config_module.load_config(path) == core.Config(())
 
@@ -70,6 +71,8 @@ def test_ui_socks5_editor_preserves_protocol_and_exact_match(config_dir, size):
     async def check():
         app = KiriApp(config_dir / "socks5.toml")
         async with app.run_test(size=size) as pilot:
+            app.store.set_service(None, "existing", values(), False)
+            app.refresh_view(select="existing")
             await pilot.press("a")
             await fill_editor(
                 app, pilot, "proxy", enabled=True, port=18443, mode="tls",
@@ -162,8 +165,8 @@ def test_ui_editor_validation_preserves_draft(config_dir, name, port, error):
     asyncio.run(check())
 
 
-@pytest.mark.parametrize("advance", ["tab", "enter"])
-def test_ui_keyboard_editor_can_explicitly_drop_unknown_fields(config_dir, advance):
+@pytest.mark.parametrize("submit", ["enter", "ctrl+s"])
+def test_ui_keyboard_editor_can_explicitly_drop_unknown_fields(config_dir, submit):
     async def check():
         path = config_dir / "config.toml"
         source = 'enable = []\n[one]\ncustom = "keep"\n'
@@ -172,7 +175,7 @@ def test_ui_keyboard_editor_can_explicitly_drop_unknown_fields(config_dir, advan
         async with app.run_test(size=(80, 24)) as pilot:
             await pilot.press("enter")
             await fill_editor(app, pilot, enabled=True, mode="raw",
-                              drop_unknown=False, advance=advance)
+                              drop_unknown=False, submit=submit)
             assert isinstance(app.screen, ServiceEditor)
             assert "custom" in str(app.screen.query_one("#form-error").render())
             assert not app.store.dirty
@@ -237,7 +240,7 @@ def test_ui_invalid_file_can_reload_after_external_repair(config_dir):
             assert not app.error
             assert app.store.loaded
             await pilot.press("a")
-            assert isinstance(app.screen, ServiceEditor)
+            assert app.editing_group and len(app.screen_stack) == 1
 
     asyncio.run(check())
 
@@ -463,7 +466,7 @@ def test_ui_late_refresh_after_teardown_is_ignored(config_dir):
         app = KiriApp(path)
         async with app.run_test() as pilot:
             await pilot.press("a")
-            assert isinstance(app.screen, ServiceEditor)
+            assert app.editing_group and len(app.screen_stack) == 1
         app._tick()
         app.refresh_view()
         assert not path.exists()

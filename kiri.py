@@ -9,12 +9,12 @@ import sys
 from pathlib import Path
 
 import kiri_core as core
-from kiri_config import load_config
+from kiri_config import Config, load_config
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="kiri", description="macOS 无 root 本地 TCP / SOCKS5 分块中继")
+        prog="kiri", description="本地 TCP / SOCKS5 中继与配置控制台")
     if hasattr(parser, "color"):
         parser.color = False
     parser.add_argument("--config", required=True, type=Path, metavar="FILE",
@@ -23,9 +23,9 @@ def _build_parser() -> argparse.ArgumentParser:
                         help="使用普通输出，不显示终端界面")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true",
-                      help="仅校验配置并列出启用服务，不启动转发或终端界面")
-    mode.add_argument("--diagnose", metavar="SERVICE",
-                      help="主动诊断指定的启用服务，不启动监听或修改配置")
+                      help="仅校验配置并列出启用入口，不启动转发或终端界面")
+    mode.add_argument("--diagnose", metavar="ENTRY",
+                      help="主动诊断指定的启用入口，不启动监听或修改配置")
     parser.add_argument("--diagnose-route", metavar="RULE",
                         help="诊断指定规则；省略时选择首个启用规则")
     parser.add_argument("--diagnose-timeout", type=float, default=5.0,
@@ -75,22 +75,7 @@ def main(argv=None) -> int:
     except ValueError as exc:
         parser.error(str(exc))
     if args.check:
-        print(f"配置有效：{args.config}")
-        group_names = {group.name for group in config.groups}
-        active_groups = sum(service.name in group_names for service in config.services)
-        if group_names:
-            print(f"启用入口：{len(config.services)}"
-                  f"（分组 {active_groups}，独立服务 {len(config.services) - active_groups}）")
-        else:
-            print(f"启用服务：{len(config.services)}")
-        for service in config.services:
-            target = (f"{sum(route.enabled for route in service.routes)} 条启用规则"
-                      if service.routes or not service.target_host else
-                      core.format_endpoint(service.target_host, service.target_port))
-            print(f"  [{service.name}] {core.format_endpoint(core.LISTEN_HOST, service.listen_port)} "
-                  f"-> {target}"
-                  + (" · 分组入口" if service.name in group_names else "")
-                  + (" · 自学习已开启" if service.learn else ""))
+        _print_config(config, args.config)
         return 0
     if args.diagnose is not None:
         service = next((item for item in config.services
@@ -108,6 +93,25 @@ def main(argv=None) -> int:
         except OSError as exc:
             parser.error(str(exc))
     return core._run(core._amain(config))
+
+
+def _print_config(config: Config, path: Path) -> None:
+    print(f"配置有效：{path}")
+    group_names = {group.name for group in config.groups}
+    active_groups = sum(service.name in group_names for service in config.services)
+    if group_names:
+        print(f"启用入口：{len(config.services)}"
+              f"（分组 {active_groups}，独立服务 {len(config.services) - active_groups}）")
+    else:
+        print(f"启用服务：{len(config.services)}")
+    for service in config.services:
+        target = (f"{sum(route.enabled for route in service.routes)} 条启用规则"
+                  if service.routes or not service.target_host else
+                  core.format_endpoint(service.target_host, service.target_port))
+        print(f"  [{service.name}] {core.format_endpoint(core.LISTEN_HOST, service.listen_port)} "
+              f"-> {target}"
+              + (" · 分组入口" if service.name in group_names else "")
+              + (" · 自学习已开启" if service.learn else ""))
 
 
 def _validate_log_path(config_path: Path, log_path: Path) -> None:

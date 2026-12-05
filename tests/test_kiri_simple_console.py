@@ -61,8 +61,8 @@ def test_number_navigation_and_legacy_keys_preserve_configuration_and_runtime(
             draft, actual = app.store.snapshot, app.manager.config
             applied = tuple(app.manager.applied)
             selected = app.selected_row
-            navigation = visible_text(app, "#panel-nav")
-            for token in ("1 日志", "2 学习", "3 连接", "4 详情", "? 更多"):
+            navigation = visible_text(app, "#bottom").splitlines()[0]
+            for token in ("1 日志", "2 学习", "3 连接", "4 详情", "? 操作"):
                 assert token in navigation
             for key, panel, focus in (
                     ("1", "log-view", "logs"),
